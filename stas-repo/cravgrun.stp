@@ -1,5 +1,5 @@
 --stas-bundle
-@@ cravgrun 3749
+@@ cravgrun 3869
 --lua
 --needs cravgwm
 --members 
@@ -21,16 +21,17 @@ function M.new(W, args)
       end
     end
   else
-    for _, e in ipairs({{"Terminal", "cravgterm"}, {"Files", "cravgfm"}, {"Editor", "cravgedit"}, {"Paint", "cravgpaint"}}) do
-      if fs.exists("/apps/" .. e[2]) then c.ent[#c.ent + 1] = {name = e[1], cmd = e[2]} end
+    local seen = {}
+    for _, e in ipairs({{"Terminal", "cravgterm"}, {"Web", "cravgweb"}, {"Files", "cravgfm"}, {"Editor", "cravgedit"}, {"Paint", "cravgpaint"}, {"Settings", "cravgconf"}}) do
+      if fs.exists("/apps/" .. e[2]) then c.ent[#c.ent + 1] = {name = e[1], cmd = e[2]} seen[e[2]] = true end
     end
     for _, f in ipairs(fs.list("/apps") or {}) do
-      if f:sub(1, 5) == "cravg" and f:sub(-1) ~= "/" then c.ent[#c.ent + 1] = {name = f, cmd = f} end
+      if f:sub(1, 5) == "cravg" and f:sub(-1) ~= "/" and not seen[f] then c.ent[#c.ent + 1] = {name = f, cmd = f} end
     end
   end
   function c:refresh()
     local mode, q, r = self.modes[self.mi], self.inp.t:lower(), {}
-    if mode == "drun" then for _, e in ipairs(self.ent) do if q == "" or e.name:lower():find(q, 1, true) then r[#r + 1] = {label = e.name, fn = function() W.run(e.cmd) end} end end
+    if mode == "drun" then for _, e in ipairs(self.ent) do if q == "" or (e.name .. " " .. e.cmd):lower():find(q, 1, true) then r[#r + 1] = {label = e.name, fn = function() W.run(e.cmd) end} end end
     elseif mode == "window" then
       for _, w in ipairs(W.wins) do if not w.kind and (q == "" or w.title:lower():find(q, 1, true)) then r[#r + 1] = {label = w.title, fn = function() if w.icon then W.restore(w) else W.raise(w) W.focus_win(w) end if w.desk ~= 0 then W.goto(w.desk) end end} end end
     else

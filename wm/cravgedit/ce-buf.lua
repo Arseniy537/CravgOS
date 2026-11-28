@@ -64,25 +64,39 @@ return function(W, c, UI, stitle, vrows, vcols)
     end
     c.mod = true stitle()
   end
+  local function reload_app(app)
+    for _, w in ipairs(W.wins) do
+      if w.c.app == app and w.c.reload then w.c:reload() w.cdirty = true end
+    end
+  end
   local function reload_cfg(p)
     if p == "/etc/cravgwm/rc.xml" or p == "/etc/cravgwm/menu.xml" or p == "/etc/cravgwm/cravgcomp.xml" then
       if W.menu and W.menu.reload then W.menu.reload() end
       W.reconf = true c.msg = "saved & reconfigured"
     elseif p == "/etc/cravgwm/cravgbg.xml" then
       W.run("cravgbg reload") c.msg = "saved & applied wallpaper"
-    elseif p == "/etc/cravgwm/cravgterm.xml" then
-      for _, w in ipairs(W.wins) do if w.c.app == "cravgterm" and w.c.reload then w.c:reload() w.cdirty = true end end
-      c.msg = "saved & reloaded terminal"
-    elseif p == "/etc/cravgwm/cravgbar.xml" then
-      for _, w in ipairs(W.wins) do if w.c.app == "cravgbar" and w.c.reload then w.c:reload() w.cdirty = true end end
-      c.msg = "saved & reloaded bar"
+    elseif p == "/etc/cravgwm/cravgterm.xml" then reload_app("cravgterm") c.msg = "saved & reloaded terminal"
+    elseif p == "/etc/cravgwm/cravgbar.xml" then reload_app("cravgbar") c.msg = "saved & reloaded bar"
+    elseif p == "/etc/cravgwm/cravgedit.xml" then reload_app("cravgedit") c.msg = "saved & reloaded editor"
+    elseif p == "/etc/cravgwm/cravgpaint.xml" then reload_app("cravgpaint") c.msg = "saved & reloaded paint"
+    elseif p == "/etc/cravgwm/cravgfm.xml" then reload_app("cravgfm") c.msg = "saved & reloaded files"
     else c.msg = "saved " .. p end
+    for _, w in ipairs(W.wins) do
+      if w.c.app == "cravgfm" and w.c.load then w.c:load() w.cdirty = true end
+    end
   end
   function B.save(p)
     p = U.trim(p or "")
     if p == "" then c.prompt = {kind = "save", label = "Save: ", inp = UI.input("/home/note.txt")} return end
     local data = table.concat(c.lines, "\n")
     if #data > 8192 then c.msg = "too large (" .. #data .. " > 8192)" return end
+    if p:sub(1, 6) == "/home/" and not fs.exists("/home") then fs.mkdir("/home")
+    elseif p:sub(1, 5) == "/lua/" and not fs.exists("/lua") then fs.mkdir("/lua")
+    elseif p:sub(1, 6) == "/docs/" and not fs.exists("/docs") then fs.mkdir("/docs")
+    elseif p:sub(1, 13) == "/etc/cravgwm/" then
+      if not fs.exists("/etc") then fs.mkdir("/etc") end
+      if not fs.exists("/etc/cravgwm") then fs.mkdir("/etc/cravgwm") end
+    end
     local ok, err = fs.write(p, data)
     if not ok then c.msg = tostring(err or "write failed") return end
     c.path, c.mod = p, false stitle() reload_cfg(p)

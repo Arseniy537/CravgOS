@@ -14,7 +14,7 @@
   - Мастер первого запуска (`setup`), сетевой менеджер (`netmgr`, `wifi`), система учётных записей и хостов (`user`, `hostname`), двухпанельный файловый проводник `fm`, полноэкранный текстовый редактор `edit`, веб-браузер `web` (HTTP/HTTPS, HTML, рендеринг картинок PNG, JPEG, GIF), пакетный менеджер `stas` с поддержкой связок (`--stas-bundle`) и зависимостей (`--needs`).
   - Файловая система RAMFS на 128 файлов по 8192 байта (формат диска ATA v2 с автоматической миграцией).
 - **Ядро и модули**: монолитный `kernel.c` (~3100 строк) + заголовочные модули (`gfx.h`, `fbcon.h`, `luagfx.h`, `lua.h`, `stas.h`, `stas_lua_pkgs.h`, `fs.h`, `net.h`, `http.h`, `tls.h`, `crypto.h`, `html.h`, `image.h`, `cyrfont.h`). [ФАКТ]
-- **Текущая версия: 0.9.0 (x86_64)**. Собраны и протестированы артефакты `cravgos.iso` (гибридный BIOS + UEFI El Torito), `bootx64.efi` (UEFI GOP v0.9.0), `cravgos.bin` (GRUB Multiboot 1 & 2). [ФАКТ]
+- **Текущая версия: 0.9.2 (x86_64)**. Артефакты сборки: `cravgos.iso` (гибридный BIOS + UEFI El Torito), `bootx64.efi` (UEFI GOP), `cravgos.bin` (GRUB Multiboot 1 & 2). [ФАКТ]
 
 ## 2. Загрузка и целевая среда (v0.9.0)
 - **Гибридный ISO (`mkiso.py`, `boot_iso.s`, `boot_efi.c`)**:
@@ -40,9 +40,9 @@
 ## 3. Файлы репозитория
 | Файл | Назначение |
 |---|---|
-| `kernel.c` | Ядро, драйверы (VGA/PS2 CapsLock+LED/Super/PIT/CMOS/ATA/e1000), CLI, `setup`, `netmgr`, `wifi`, `user`, `hostname`, `gui` desktop, `fm`, `web`, `edit`, `wmboot`, `textboot`, `wm`, `gfxinfo`, версия 0.9.0 |
+| `kernel.c` | Ядро, драйверы (VGA/PS2 CapsLock+LED/Super/PIT/CMOS/ATA/e1000), CLI, `setup`, `netmgr`, `wifi`, `user`, `hostname`, `gui` desktop, `fm`, `web`, `edit`, `wmboot`, `textboot`, `wm`, `gfxinfo`, API `web.*`, версия 0.9.2 |
 | `boot_iso.s` | BIOS El Torito загрузчик: 16-bit -> 32-bit -> 64-bit Long Mode + PML4 + IDT, безопасная инициализация VBE 1024x768x32 LFB |
-| `boot_efi.c` | 64-битное приложение UEFI GOP (`BOOTX64.EFI v0.9.0`) |
+| `boot_efi.c` | 64-битное приложение UEFI GOP (`BOOTX64.EFI v0.9.2`) |
 | `boot.s` | Загрузчик GRUB Multiboot 1 & 2 + 64-bit IDT ISR stubs + заглушки `fbinfo`/`romfont` |
 | `gfx.h` | Графический 2D-слой: поверхности ARGB, заливка, линии, текст 8x16, тени, альфа-смешивание, градиенты, BMP |
 | `fbcon.h` | Эмуляция текстовой консоли поверх графического фреймбуфера (`fbc_sync`, изоляция портов VGA) |
@@ -59,7 +59,7 @@
 | `mkiso.py` | Генератор гибридного ISO (BIOS El Torito + FAT12 EFI Boot Image) |
 | `Makefile` | Сборка `bootx64.efi`, `cravgos.iso`, `cravgos.bin`, `test`, `repo`, `clean` |
 | `net.h` | Сетевой стек: ARP, IPv4, ICMP, UDP, DHCP, DNS (6 серверов fallback), TCP |
-| `http.h` | HTTP/1.0, Chunked, User-Agent `Mozilla/5.0 (compatible; Cravgos/0.9.0; x86_64)`, NAT mapping, DoH fallback |
+| `http.h` | HTTP/1.0, Chunked, User-Agent `Mozilla/5.0 (compatible; Cravgos/0.9.2; x86_64)`, NAT mapping, DoH fallback, сброс TLS на каждом запросе |
 | `html.h` | HTML-парсер под 80 колонок, декодирование кодировок UTF-8/CP1251/KOI8-R в CP866 |
 | `image.h` | Декодеры PNG, JPEG, GIF, 16-цветный дизеринг по Байеру, псевдографика 80x50 |
 | `cyrfont.h` | Растровый шрифт 8x16 (CP866, 72 глифа) |
@@ -173,3 +173,12 @@
 - WM (Lua, `wm/cravgwm`): модули cwm-util, cwm-xml (+cwm-xmlf с include), cwm-conf (встроенные настройки по умолчанию, rc.xml), cwm-win/cwm-wops (модель окон), cwm-deco (рамки, области), cwm-act (действия), cwm-input (привязки, перетаскивание), cwm-paint (повреждённые области, отрисовка), cwm-ui, cwm-menu, cwm-comp (композитор с тенями, прозрачностью и анимацией). Клиенты - таблицы с draw/key/mouse/tick; виды окон: обычное, dock, desktop, overlay.
 - Безопасность: `os.exec` только для путей из `/etc/cravgwm/exec-allow` (по умолчанию разрешён `/apps/cravgterm`) и только для списка неинтерактивных встроенных команд.
 - Тесты: `tests/test_gfx.c`, `tests/test_wm.c` (снимки экрана в /tmp/shots, `tests/shots2png.py`), `tests/gfx_env.h` (подложный экран, часы, сценарий ввода), `tests/test_vbe_asm.py`.
+
+## 14. v0.9.2: стабильность сети/FS/STAS, GUI-браузер, конфигуратор и TTY внутри WM
+- **Стабильность (`net.h`, `http.h`, `tls.h`, `stas.h`, `fs.h`) [ФАКТ: хост-тесты пройдены]**:
+  - `http.h` / `tls.h`: сброс `tls_closed`, `tls_up`, `tls_err`, `tls_plen`, `tls_poverflow`, `tls_rlen`, `tls_rpos` при каждом `http_fetch_inner()`; компактификация `tcp_buf` по `tls_rpos`; защита от переполнения `Content-Length` и chunk-размера в `http_dechunk()`; немедленный `HE_LOOP` при саморедиректе; добавление `http://` для URL без схемы в `http_get_follow()`; точная проверка `localhost`; запрет `\r`/`\n` в URL; `User-Agent` обновлён до `Cravgos/0.9.2`; wraparound-безопасный таймаут в `tls_wait_record()`.
+  - `net.h`: проверка `net_abort` на входе в `net_mac_for()`; обработка перекрывающихся TCP-ретрансмиссий в `tcp_in()` и повторных SYN-ACK; проверка `ol >= 1` для DHCP опции 53 и `dhcp_yi != 0`; защита `dns_skip()` от недопустимых меток и `dns_tcp()` от `tcp_overflow` / `2 + rl > tcp_bmax`.
+  - `stas.h`: проверка разделителя `' '` и флага целостности в `stas_install_bundle()` (ошибка прерывает установку без запуска `--needs`); гарантированный пробел в `stas_list()` для 14-15-символьных имён; строгая проверка `http://`/`https://` в `stas repo`.
+  - `fs.h`: корректная обработка завершающих слэшей (`fs_resolve("/home/")` работает, `/file/` и `/file/..` отклоняются), откат частично скопированного дерева при `FS_EFULL` в `fs_copy_tree()`, проверки границ в `fs_write()` и `fs_list()`.
+- **Конфигурация, браузер `cravgweb`, настройки `cravgconf` и TTY внутри `cravgterm` [ПРОВЕРИТЬ в финальной сборке QA]**:
+  - Оконные приложения `cravgweb` (через C API `web.open`/`web.line`/`web.link`), `cravgconf`, конфиги `/etc/cravgwm/fetch.xml`, `cravgweb.xml`, `cravgedit.xml`, `cravgpaint.xml` и запуск TTY/игр (`matrix`, `snake`, `luaide`, `tetris`, `calendar`, ...) прямо внутри окна `cravgterm`.

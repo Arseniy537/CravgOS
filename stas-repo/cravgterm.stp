@@ -1,173 +1,592 @@
 --stas-bundle
-@@ cravgterm 7733
+@@ cravgterm 5588
 --lua
 --needs cravgwm
---members 
+--members ct-exec ct-games ct-stas ct-tty
 -- cravgterm - terminal window: shell commands, interactive TTY apps, GUI launchers, clipboard. Config: cravgterm.xml
 local M = {}
 function M.new(W, args)
-  local U, UI = W.u, W.ui
-  local c = {title = "terminal", class = "cravgterm", w = 640, h = 400, fg = 0xcccccc, bg = 0x101010,
-    prompt = "$ ", lines = {}, inp = UI.input(""), hist = {}, hi = 0, off = 0, alias = {}, sc = 1, maxl = 200}
-  local TH = 20
-  function c:reload()
-    local root = W.xml.load("/etc/cravgwm/cravgterm.xml") or {a = {}, list = function() return {} end}
-    local a = root.a
-    self.sc = U.num(a.scale, 1)
-    if not self.win then self.w, self.h = U.num(a.width, 640), U.num(a.height, 400) end
-    self.fg = U.color(a.fg, 0xcccccc)
-    self.bg = U.color(a.bg, 0x101010)
-    self.prompt = a.prompt or "$ "
-    self.maxl = U.num(a.scrollback, 200)
-    self.alias = {}
-    for _, e in ipairs(root:list("alias")) do self.alias[e.a.name or ""] = e.a.value end
+ local U, UI = W.u, W.ui
+ local c = {title = "terminal", class = "cravgterm", w = 640, h = 400, fg = 0xcccccc, bg = 0x101010,
+  prompt = "$ ", lines = {}, inp = UI.input(""), hist = {}, hi = 0, off = 0, alias = {}, sc = 1, maxl = 200, _u = U, _ui = UI}
+ local TH, mods = 20, {}
+ local function mod(n)
+  if not mods[n] and fs.exists("/apps/" .. n) then mods[n] = dofile("/apps/" .. n) end
+  return mods[n]
+ end
+ function c:reload()
+  local root = W.xml.load("/etc/cravgwm/cravgterm.xml") or {a = {}, list = function() return {} end}
+  local a = root.a
+  self.sc = U.num(a.scale, 1)
+  if not self.win then self.w, self.h = U.num(a.width, 640), U.num(a.height, 400) end
+  self.fg, self.bg = U.color(a.fg, 0xcccccc), U.color(a.bg, 0x101010)
+  self.prompt, self.maxl = a.prompt or "$ ", U.num(a.scrollback, 200)
+  self.alias = {}
+  for _, e in ipairs(root:list("alias")) do self.alias[e.a.name or ""] = e.a.value end
+ end
+ c:reload()
+ function c:print(s)
+  local cols = math.max(8, self.w // (8 * self.sc))
+  for _, l in ipairs(U.split(tostring(s), "\n")) do
+   repeat self.lines[#self.lines + 1] = l:sub(1, cols) l = l:sub(cols + 1) until #l == 0
   end
-  c:reload()
-  function c:print(s)
-    local sc = self.sc
-    for _, l in ipairs(U.split(s, "\n")) do
-      local cols = math.max(8, self.w // (8 * sc))
-      repeat
-        self.lines[#self.lines + 1] = l:sub(1, cols)
-        l = l:sub(cols + 1)
-      until #l == 0
-    end
-    while #self.lines > self.maxl do table.remove(self.lines, 1) end
-    self.off = 0
+  while #self.lines > self.maxl do table.remove(self.lines, 1) end
+  self.off = 0
+ end
+ local function paste_clip()
+  local s = os.getclip and os.getclip() or "" if s == "" then return end
+  local nl = s:find("\n", 1, true) if nl then s = s:sub(1, nl - 1) end
+  if s:sub(-1) == "\r" then s = s:sub(1, -2) end
+  if s ~= "" then c.inp.t = c.inp.t:sub(1, c.inp.p) .. s .. c.inp.t:sub(c.inp.p + 1) c.inp.p = c.inp.p + #s c.inp.s = nil end
+ end
+ local function copy_buf() if os.setclip and #c.lines > 0 then os.setclip(table.concat(c.lines, "\n", math.max(1, #c.lines - 24), #c.lines)) end end
+ local function run_out(line)
+  local o, e = os.exec(line)
+  if o then if o:sub(-1) == "\n" then o = o:sub(1, -2) end if #o > 0 then c:print(o) end return true end
+  return false, e
+ end
+ function c:exec(line)
+  local fn = mod("ct-exec")
+  if fn then fn(W, self, run_out, mod, line) else self:print("ct-exec missing") end
+ end
+ local BTNS = {{"Copy", copy_buf}, {"Paste", paste_clip}, {"Conf", function() if fs.exists("/apps/cravgedit") then W.run("cravgedit /etc/cravgwm/cravgterm.xml") end end}}
+ c:print("cravgterm: type help")
+ function c:resize(w, h) self.w, self.h = w, h end
+ function c:close() if self.tty then self.tty.aborted = true end if self.tty_surf then gfx.free(self.tty_surf) self.tty_surf = nil end end
+ function c:draw(s, w, h)
+  if self.tty then self.tty.draw(s, w, h) return end
+  if self.mode and mods["ct-games"] and mods["ct-games"].draw(self, w, h) then return end
+  local sc = self.sc
+  gfx.fill(0, 0, w, h, self.bg) gfx.fill(0, 0, w, TH, 0x1e1e2e)
+  gfx.text(6, 2, "cravgterm  Ctrl+Shift+C copy  Ctrl+V paste", 0x8892b0)
+  local bx = w - 4 self.bhits = {}
+  for i = #BTNS, 1, -1 do
+   local b = BTNS[i] local bw = #b[1] * 8 + 10 bx = bx - bw
+   gfx.fill(bx, 2, bw, 16, 0x32324c) gfx.text(bx + 5, 2, b[1], 0xdddddd)
+   self.bhits[#self.bhits + 1] = {bx, bw, b[2]} bx = bx - 4
   end
-  local GUI_MAP = {fm = "cravgfm", edit = "cravgedit", paint = "cravgpaint", run = "cravgrun", bg = "cravgbg"}
-  local function paste_clip()
-    local s = os.getclip and os.getclip() or ""
-    if s == "" then return end
-    local nl = s:find("\n", 1, true)
-    if nl then s = s:sub(1, nl - 1) end
-    if s:sub(-1) == "\r" then s = s:sub(1, -2) end
-    if s ~= "" then
-      c.inp.t = c.inp.t:sub(1, c.inp.p) .. s .. c.inp.t:sub(c.inp.p + 1)
-      c.inp.p = c.inp.p + #s
-      c.inp.s = nil
-    end
+  local lh = 16 * sc
+  local rows = math.max(1, ((h - TH) // lh) - 1)
+  local first = math.max(1, #self.lines - rows + 1 - self.off)
+  for i = 0, rows - 1 do local l = self.lines[first + i] if l then gfx.text(4, TH + i * lh, l, self.fg, sc) end end
+  local y = TH + rows * lh
+  gfx.text(4, y, self.prompt, 0x66dd66, sc)
+  UI.draw_input(self.inp, 4 + #self.prompt * 8 * sc, y, w - 8 - #self.prompt * 8 * sc, self.fg, sc)
+ end
+ function c:tick()
+  if self.tty then if self.tty.cur then local b = (os.ms() // 500) % 2 if b ~= self.blink then self.blink = b return true end end return false end
+  if self.mode and mods["ct-games"] and (self.mode == "matrix" or self.mode == "snake") then return mods["ct-games"].tick(self) end
+  local b = (os.ms() // 500) % 2 if b ~= self.blink then self.blink = b return true end
+ end
+ function c:key(k, m, ev)
+  m = m or 0
+  if self.tty then self.tty.kq[#self.tty.kq + 1] = k return true end
+  if self.mode and mods["ct-games"] and mods["ct-games"].key(self, k, m, ev) then return true end
+  local b = ev and ev.base or k if b >= 65 and b <= 90 then b = b + 32 end
+  if (m & 3) == 3 and (m & 12) == 0 and b == 99 then copy_buf() return true end
+  if (m & 3) == 3 and (m & 12) == 0 and b == 118 then paste_clip() return true end
+  if k == 10 then local l = self.inp.t self.inp = UI.input("") self:exec(l) return true end
+  if k == term.UP then if #self.hist > 0 then self.hi = math.min(self.hi + 1, #self.hist) self.inp = UI.input(self.hist[#self.hist - self.hi + 1]) end return true end
+  if k == term.DOWN then self.hi = math.max(self.hi - 1, 0) self.inp = UI.input(self.hi > 0 and self.hist[#self.hist - self.hi + 1] or "") return true end
+  if k == term.PGUP then self.off = math.min(self.off + 5, #self.lines) return true end
+  if k == term.PGDN then self.off = math.max(self.off - 5, 0) return true end
+  return UI.edit(self.inp, k, m, ev)
+ end
+ function c:mouse(ev)
+  if self.tty or self.mode == "matrix" or self.mode == "snake" then return false end
+  if ev.t == "wheel" then self.off = U.clamp(self.off + (ev.wheel > 0 and 3 or -3), 0, #self.lines) return true end
+  if ev.t == "down" and ev.btn == 1 and ev.y < TH then
+   for _, h in ipairs(self.bhits or {}) do if ev.x >= h[1] and ev.x < h[1] + h[2] then h[3]() return true end end
+   return true
   end
-  local function copy_buf()
-    if not os.setclip or #c.lines == 0 then return end
-    os.setclip(table.concat(c.lines, "\n", math.max(1, #c.lines - 24), #c.lines))
+ end
+ return c
+end
+return M
+
+@@ ct-exec 4582
+--lua
+-- ct-exec - command routing for cravgterm (calls run_out from cravgterm.lua for os.exec allowlist)
+local GM = {fm = "cravgfm", edit = "cravgedit", paint = "cravgpaint", run = "cravgrun", bg = "cravgbg", web = "cravgweb", browse = "cravgweb", conf = "cravgconf", settings = "cravgconf"}
+local TA = {luaide = 1, tetris = 1, calendar = 1, ["cwm-doc"] = 1, nim = 1, tower = 1, math = 1, dice = 1, fact = 1, bench = 1}
+local CO = {wm = 1, wmboot = 1, textboot = 1, reboot = 1, halt = 1, crashtest = 1, gui = 1, desktop = 1, gfx = 1}
+local CF = {termconf = "cravgterm.xml", config = "cravgterm.xml", fetchconf = "fetch.xml", webconf = "cravgweb.xml"}
+
+return function(W, c, run_out, mod, line)
+ local U = W.u
+ local function ensure(pkg)
+  if fs.exists("/apps/" .. pkg) then return true end
+  c:print("installing " .. pkg .. "...")
+  run_out("stas install " .. pkg)
+  return fs.exists("/apps/" .. pkg)
+ end
+ c:print(c.prompt .. line)
+ line = U.trim(line)
+ if line == "" then return end
+ c.hist[#c.hist + 1] = line c.hi = 0
+ local sp = line:find(" ", 1, true)
+ local cmd, rest = line:sub(1, (sp or #line + 1) - 1), sp and U.trim(line:sub(sp + 1)) or ""
+ if c.alias[cmd] then
+  line = c.alias[cmd] .. (rest ~= "" and (" " .. rest) or "")
+  sp = line:find(" ", 1, true)
+  cmd, rest = line:sub(1, (sp or #line + 1) - 1), sp and U.trim(line:sub(sp + 1)) or ""
+ end
+ if cmd == "clear" or cmd == "cls" then c.lines = {}
+ elseif cmd == "exit" or cmd == "quit" then W.close(c.win)
+ elseif cmd == "whoami" then if not run_out("whoami") and not run_out("user") then c:print("user") end
+ elseif cmd == "ver" then if not run_out("ver") then c:print("Cravgos 0.9.2") end
+ elseif cmd == "help" then
+  c:print("builtins: clear cls exit quit whoami ver help lua reconfig rctpl [NAME]\ngui: web [url] conf fm edit paint run bg termconf fetchconf webconf\ngames/tty: matrix snake guess rps luaide tetris calendar cwm-doc nim tower math\nshell: fastfetch ls cd cat cp mv rm tree df ping nslookup curl stas ...")
+ elseif CF[cmd] then
+  if fs.exists("/apps/cravgedit") then W.run("cravgedit /etc/cravgwm/" .. CF[cmd]) else c:print("cravgedit not installed") end
+ elseif cmd == "reconfig" then c:reload() W.reconf = true c:print("reconfigured")
+ elseif cmd == "rctpl" then
+  if rest == "" then local l = fs.list("/etc/cravgwm/tpl") or {} c:print("templates: default dark compact classic" .. (#l > 0 and (" | /etc/cravgwm/tpl: " .. table.concat(l, " ")) or ""))
+  else W.act.ApplyTemplate(c, {template = rest}) c:print("applied template: " .. rest) end
+ elseif cmd == "lua" then
+  if rest:sub(1, 1) == "/" and fs.exists(rest) then local tm = mod("ct-tty") if tm then tm.run(W, c, rest, true) else c:print("ct-tty missing") end
+  else
+   local f, e = load("return " .. rest, "=term") if not f then f, e = load(rest, "=term") end
+   if not f then c:print(e) else local r = {pcall(f)} if not r[1] then c:print(tostring(r[2])) else local o = {} for i = 2, #r do o[#o + 1] = tostring(r[i]) end c:print(table.concat(o, "  ")) end end
   end
-  function c:exec(line)
-    self:print(self.prompt .. line)
-    line = U.trim(line)
-    if line == "" then return end
-    self.hist[#self.hist + 1] = line self.hi = 0
-    local sp = line:find(" ", 1, true)
-    local cmd, rest = line:sub(1, (sp or #line + 1) - 1), sp and U.trim(line:sub(sp + 1)) or ""
-    if self.alias[cmd] then
-      line = self.alias[cmd] .. (rest ~= "" and (" " .. rest) or "")
-      sp = line:find(" ", 1, true)
-      cmd, rest = line:sub(1, (sp or #line + 1) - 1), sp and U.trim(line:sub(sp + 1)) or ""
-    end
-    if cmd == "clear" then self.lines = {}
-    elseif cmd == "exit" then W.close(self.win)
-    elseif cmd == "help" then
-      self:print("builtins: clear exit help lua EXPR termconf reconfig rctpl [NAME]\ngui: fm edit paint run bg (or /apps/<name>)\ntty/shell: web luaide tetris calendar snake cwm-doc stas ls cat ...")
-    elseif cmd == "termconf" or cmd == "config" then
-      if fs.exists("/apps/cravgedit") then W.run("cravgedit /etc/cravgwm/cravgterm.xml") else self:print("cravgedit not installed") end
-    elseif cmd == "reconfig" then
-      self:reload() W.reconf = true self:print("reconfigured")
-    elseif cmd == "rctpl" then
-      if rest == "" then
-        local l = fs.list("/etc/cravgwm/tpl") or {}
-        self:print("templates: default dark compact classic" .. (#l > 0 and (" | /etc/cravgwm/tpl: " .. table.concat(l, " ")) or ""))
-      else
-        W.act.ApplyTemplate(self, {template = rest})
-        self:print("applied template: " .. rest)
+ elseif cmd == "matrix" or cmd == "snake" or cmd == "guess" or cmd == "rps" then
+  local gm = mod("ct-games") if gm then gm.start(c, cmd) else c:print("ct-games missing") end
+ elseif GM[cmd] then
+  local app = GM[cmd]
+  if fs.exists("/apps/" .. app) or ((cmd == "web" or cmd == "browse" or cmd == "conf" or cmd == "settings") and ensure(app)) then
+   W.run(app .. (rest ~= "" and (" " .. rest) or ""))
+  else c:print(app .. " not installed (run: stas install " .. app .. ")") end
+ elseif cmd == "stas" then
+  local sp2 = rest:find(" ", 1, true)
+  local sub, arg = rest:sub(1, (sp2 or #rest + 1) - 1), sp2 and U.trim(rest:sub(sp2 + 1)) or ""
+  if sub == "run" and arg ~= "" then c:exec(arg) else local ok, e = run_out(line) if not ok then c:print(tostring(e)) end end
+ else
+  local ap = "/apps/" .. cmd
+  if TA[cmd] and not fs.exists(ap) then ensure(cmd) end
+  local src = (not W.apps[cmd] and fs.exists(ap)) and fs.read(ap) or nil
+  local is_lua = src ~= nil and src:sub(1, 5) == "--lua"
+  if W.apps[cmd] ~= nil or (is_lua and src:find("M.new", 1, true) ~= nil) then W.run(line)
+  elseif src ~= nil then local tm = mod("ct-tty") if tm then tm.run(W, c, ap, is_lua) else c:print("ct-tty missing") end
+  elseif TA[cmd] then c:print(cmd .. " not installed (run: stas install " .. cmd .. ")")
+  elseif CO[cmd] then c:print(cmd .. ": run from text console (Ctrl+Alt+BackSpace exits WM)")
+  else
+   local ok, e = run_out(line)
+   if not ok then c:print(e and e:find("not allowed", 1, true) and ("unknown command: " .. cmd .. "  (try 'help')") or tostring(e)) end
+  end
+ end
+end
+
+@@ ct-games 7022
+--lua
+-- ct-games - interactive matrix, snake, guess, rps inside cravgterm
+local G = {}
+function G.start(c, cmd)
+  if cmd == "matrix" then
+    local cols, rows = math.max(16, c.w // (8 * c.sc)), math.max(8, c.h // (16 * c.sc))
+    local hy, ln, g = {}, {}, {}
+    for x = 1, cols do hy[x] = 0 ln[x] = 0 end
+    for y = 1, rows do g[y] = {} end
+    c.mode, c.mdata = "matrix", {cols = cols, rows = rows, hy = hy, ln = ln, g = g, last = os.ms()}
+    return true
+  elseif cmd == "snake" then
+    local gw, gh = math.max(18, (c.w // (8 * c.sc) - 4) // 2), math.max(10, c.h // (16 * c.sc) - 3)
+    local bx, by = {}, {}
+    for i = 1, 4 do bx[i] = gw // 2 - i + 1 by[i] = gh // 2 end
+    local function spawn_food()
+      for _ = 1, 200 do
+        local fx, fy, hit = math.random(1, gw), math.random(1, gh), false
+        for i = 1, #bx do if bx[i] == fx and by[i] == fy then hit = true break end end
+        if not hit then return fx, fy end
       end
-    elseif cmd == "lua" then
-      local f, e = load("return " .. rest, "=term")
-      if not f then f, e = load(rest, "=term") end
-      if not f then self:print(e) else local r = {pcall(f)} if not r[1] then self:print(tostring(r[2])) else local o = {} for i = 2, #r do o[#o + 1] = tostring(r[i]) end self:print(table.concat(o, "  ")) end end
-    elseif GUI_MAP[cmd] and fs.exists("/apps/" .. GUI_MAP[cmd]) then
-      W.run(GUI_MAP[cmd] .. (rest ~= "" and (" " .. rest) or ""))
-    else
-      local ap = "/apps/" .. cmd
-      local src = (not W.apps[cmd] and fs.exists(ap)) and fs.read(ap) or nil
-      local is_gui = W.apps[cmd] ~= nil or (src ~= nil and src:sub(1, 5) == "--lua" and src:find("M.new", 1, true) ~= nil)
-      if is_gui then
-        W.run(line)
-      elseif (src and src:sub(1, 5) == "--lua") or (cmd == "stas" and (rest:sub(1, 7) == "install" or rest:sub(1, 6) == "update" or rest:sub(1, 3) == "run")) then
-        if os.run_tty then
-          local ok, err = os.run_tty(line)
-          W.damage_all()
-          if not ok and err then self:print(tostring(err)) end
-        else self:print("tty runner unavailable") end
+      return 1, 1
+    end
+    local fx, fy = spawn_food()
+    c.mode, c.mdata = "snake", {gw = gw, gh = gh, bx = bx, by = by, dx = 1, dy = 0, q = {}, score = 0, fx = fx, fy = fy, dead = false, last = os.ms(), spawn = spawn_food}
+    return true
+  elseif cmd == "guess" then
+    c.mode, c.mdata = "guess", {n = math.random(100), tries = 0, op = c.prompt}
+    c.prompt = "guess> "
+    c:print("Guess the number 1-100. 7 tries, 'q' to quit.")
+    return true
+  elseif cmd == "rps" then
+    c.mode, c.mdata = "rps", {w = 0, l = 0, d = 0, op = c.prompt}
+    c.prompt = "rps> "
+    c:print("Rock-paper-scissors: press r / p / s, q to quit.")
+    return true
+  end
+  return false
+end
+
+function G.tick(c)
+  local m = c.mdata
+  if not m then return false end
+  local now = os.ms()
+  if c.mode == "matrix" then
+    if now - m.last < 55 then return false end
+    m.last = now
+    for x = 1, m.cols do
+      if m.hy[x] == 0 then
+        if math.random(24) == 1 then m.hy[x] = 1 m.ln[x] = math.random(4, 14) end
       else
-        local o, e = os.exec(line)
-        if o then
-          if #o > 0 then self:print(o:sub(1, #o - (o:sub(-1) == "\n" and 1 or 0))) end
-        elseif os.run_tty and not (e and e:find("denied", 1, true)) then
-          local ok, err = os.run_tty(line)
-          W.damage_all()
-          if not ok and err then self:print(tostring(err)) end
-        else
-          self:print(tostring(e))
+        if m.hy[x] <= m.rows then m.g[m.hy[x]][x] = string.char(32 + math.random(94)) end
+        local ty = m.hy[x] - m.ln[x]
+        if ty >= 1 and ty <= m.rows then m.g[ty][x] = nil end
+        m.hy[x] = m.hy[x] + 1
+        if ty > m.rows then m.hy[x] = 0 end
+      end
+    end
+    return true
+  elseif c.mode == "snake" then
+    if m.dead or now - m.last < 95 then return false end
+    m.last = now
+    if #m.q > 0 then local d = table.remove(m.q, 1) m.dx, m.dy = d[1], d[2] end
+    local nx, ny = m.bx[1] + m.dx, m.by[1] + m.dy
+    if nx < 1 or nx > m.gw or ny < 1 or ny > m.gh then m.dead = true return true end
+    for i = 1, #m.bx - 1 do if m.bx[i] == nx and m.by[i] == ny then m.dead = true return true end end
+    local ate = (nx == m.fx and ny == m.fy)
+    if not ate then table.remove(m.bx) table.remove(m.by) end
+    table.insert(m.bx, 1, nx) table.insert(m.by, 1, ny)
+    if ate then m.score = m.score + 1 m.fx, m.fy = m.spawn() end
+    return true
+  end
+  return false
+end
+
+function G.draw(c, w, h)
+  local m, sc = c.mdata, c.sc
+  if c.mode == "matrix" then
+    gfx.fill(0, 0, w, h, 0x050805)
+    local cw, ch = 8 * sc, 16 * sc
+    for x = 1, m.cols do
+      local hy = m.hy[x]
+      if hy > 0 then
+        for y = math.max(1, hy - m.ln[x] + 1), math.min(m.rows, hy) do
+          local s = m.g[y][x]
+          if s then
+            local col = y == hy and 0xDDFFDD or y >= hy - 2 and 0x55FF55 or y >= hy - 6 and 0x00BB00 or 0x006600
+            gfx.text((x - 1) * cw, (y - 1) * ch, s, col, sc)
+          end
         end
       end
     end
-  end
-  local BTNS = {
-    {"Copy", copy_buf},
-    {"Paste", paste_clip},
-    {"Conf", function() if fs.exists("/apps/cravgedit") then W.run("cravgedit /etc/cravgwm/cravgterm.xml") end end}
-  }
-  c:print("cravgterm: type help")
-  function c:resize(w, h) self.w, self.h = w, h end
-  function c:draw(s, w, h)
-    local sc = self.sc
-    gfx.fill(0, 0, w, h, self.bg)
-    gfx.fill(0, 0, w, TH, 0x1e1e2e)
-    gfx.text(6, 2, "cravgterm  Ctrl+Shift+C copy  Ctrl+V paste", 0x8892b0)
-    local bx = w - 4
-    self.bhits = {}
-    for i = #BTNS, 1, -1 do
-      local b = BTNS[i]
-      local bw = #b[1] * 8 + 10
-      bx = bx - bw
-      gfx.fill(bx, 2, bw, 16, 0x32324c)
-      gfx.text(bx + 5, 2, b[1], 0xdddddd)
-      self.bhits[#self.bhits + 1] = {bx, bw, b[2]}
-      bx = bx - 4
+    return true
+  elseif c.mode == "snake" then
+    gfx.fill(0, 0, w, h, 0x0A0E14)
+    local cw, ch = 16 * sc, 16 * sc
+    local ox, oy = (w - m.gw * cw) // 2, 24 * sc
+    gfx.text(8, 4, "SNAKE  score: " .. m.score, 0x55FF55, sc)
+    gfx.text(w - 248 * sc, 4, "arrows/WASD move  Q/Esc quit", 0x778899, sc)
+    gfx.fill(ox - 2, oy - 2, m.gw * cw + 4, m.gh * ch + 4, 0x334455)
+    gfx.fill(ox, oy, m.gw * cw, m.gh * ch, 0x10141C)
+    gfx.fill(ox + (m.fx - 1) * cw + 2, oy + (m.fy - 1) * ch + 2, cw - 4, ch - 4, 0xFF4444)
+    for i = #m.bx, 1, -1 do
+      gfx.fill(ox + (m.bx[i] - 1) * cw + 1, oy + (m.by[i] - 1) * ch + 1, cw - 2, ch - 2, i == 1 and 0x55FF55 or 0x00AA44)
     end
-    local lh = 16 * sc
-    local rows = math.max(1, ((h - TH) // lh) - 1)
-    local first = math.max(1, #self.lines - rows + 1 - self.off)
-    for i = 0, rows - 1 do
-      local l = self.lines[first + i]
-      if l then gfx.text(4, TH + i * lh, l, self.fg, sc) end
+    if m.dead then
+      local bx, by = w // 2 - 120, h // 2 - 28
+      gfx.fill(bx, by, 240, 56, 0x881111)
+      gfx.text(bx + 24, by + 10, "GAME OVER  score: " .. m.score, 0xFFFFFF)
+      gfx.text(bx + 18, by + 32, "Enter: retry   Q/Esc: quit", 0xFFDDDD)
     end
-    local y = TH + rows * lh
-    gfx.text(4, y, self.prompt, 0x66dd66, sc)
-    UI.draw_input(self.inp, 4 + #self.prompt * 8 * sc, y, w - 8 - #self.prompt * 8 * sc, self.fg, sc)
+    return true
   end
-  function c:tick() local b = (os.ms() // 500) % 2 if b ~= self.blink then self.blink = b return true end end
-  function c:key(k, m, ev)
-    m = m or 0
+  return false
+end
+
+function G.key(c, k, m, ev)
+  local md = c.mdata
+  if c.mode == "matrix" then
+    c.mode, c.mdata = nil, nil
+    return true
+  elseif c.mode == "snake" then
     local b = ev and ev.base or k
     if b >= 65 and b <= 90 then b = b + 32 end
-    if (m & 3) == 3 and (m & 12) == 0 and b == 99 then copy_buf() return true end
-    if (m & 3) == 3 and (m & 12) == 0 and b == 118 then paste_clip() return true end
-    if k == 10 then local l = self.inp.t self.inp = UI.input("") self:exec(l) return true end
-    if k == term.UP then if #self.hist > 0 then self.hi = math.min(self.hi + 1, #self.hist) self.inp = UI.input(self.hist[#self.hist - self.hi + 1]) end return true end
-    if k == term.DOWN then self.hi = math.max(self.hi - 1, 0) self.inp = UI.input(self.hi > 0 and self.hist[#self.hist - self.hi + 1] or "") return true end
-    if k == term.PGUP then self.off = math.min(self.off + 5, #self.lines) return true end
-    if k == term.PGDN then self.off = math.max(self.off - 5, 0) return true end
-    return UI.edit(self.inp, k, m, ev)
-  end
-  function c:mouse(ev)
-    if ev.t == "wheel" then self.off = U.clamp(self.off + (ev.wheel > 0 and 3 or -3), 0, #self.lines) return true end
-    if ev.t == "down" and ev.btn == 1 and ev.y < TH then
-      for _, h in ipairs(self.bhits or {}) do if ev.x >= h[1] and ev.x < h[1] + h[2] then h[3]() return true end end
+    if k == 27 or b == 113 then c:print("Snake score: " .. md.score) c.mode, c.mdata = nil, nil return true end
+    if md.dead then
+      if k == 10 or k == 32 then G.start(c, "snake") else c:print("Snake score: " .. md.score) c.mode, c.mdata = nil, nil end
       return true
     end
+    local ld = #md.q > 0 and md.q[#md.q] or {md.dx, md.dy}
+    local nx, ny
+    if k == term.UP or b == 119 then nx, ny = 0, -1 elseif k == term.DOWN or b == 115 then nx, ny = 0, 1
+    elseif k == term.LEFT or b == 97 then nx, ny = -1, 0 elseif k == term.RIGHT or b == 100 then nx, ny = 1, 0 end
+    if nx and (nx ~= -ld[1] or ny ~= -ld[2]) and #md.q < 2 then md.q[#md.q + 1] = {nx, ny} end
+    return true
+  elseif c.mode == "guess" then
+    if k == 27 then c.prompt = md.op c.mode, c.mdata = nil, nil c.inp = c._ui.input("") c:print("Quit guess.") return true end
+    if k == 10 then
+      local s = c._u.trim(c.inp.t) c.inp = c._ui.input("") c:print(c.prompt .. s)
+      if s == "q" or s == "Q" then c.prompt = md.op c.mode, c.mdata = nil, nil return true end
+      local g = tonumber(s)
+      if not g then c:print("Enter a number 1-100 (or 'q')") return true end
+      md.tries = md.tries + 1
+      if g == md.n then c:print("Correct! Tries: " .. md.tries) c.prompt = md.op c.mode, c.mdata = nil, nil
+      elseif md.tries >= 7 then c:print("You lose. The number was " .. md.n) c.prompt = md.op c.mode, c.mdata = nil, nil
+      else c:print(g < md.n and "higher" or "lower") end
+      return true
+    end
+    return c._ui.edit(c.inp, k, m, ev)
+  elseif c.mode == "rps" then
+    local b = ev and ev.base or k
+    if b >= 65 and b <= 90 then b = b + 32 end
+    if k == 27 or b == 113 then c:print("Win/Lose/Draw: " .. md.w .. "/" .. md.l .. "/" .. md.d) c.prompt = md.op c.mode, c.mdata = nil, nil return true end
+    local me = b == 114 and 1 or b == 112 and 2 or b == 115 and 3 or nil
+    if me then
+      local nm, cp = {"rock", "paper", "scissors"}, math.random(3)
+      local res = me == cp and "draw" or (me % 3 + 1 == cp and "you lose" or "you win")
+      if res == "draw" then md.d = md.d + 1 elseif res == "you lose" then md.l = md.l + 1 else md.w = md.w + 1 end
+      c:print("You: " .. nm[me] .. ", CPU: " .. nm[cp] .. " - " .. res)
+    end
+    return true
   end
-  return c
+  return false
 end
-return M
+return G
+
+@@ ct-stas 4089
+--lua
+-- ct-stas - stas BASIC-like script runner inside cravgterm VGA TTY
+return function(src, pump)
+ local ls, p = {}, 1
+ while p <= #src do
+  local nl = src:find("\n", p, true)
+  local s = src:sub(p, (nl or #src + 1) - 1)
+  local a, b = 1, #s
+  while a <= b and s:byte(a) <= 32 do a = a + 1 end
+  while b >= a and s:byte(b) <= 32 do b = b - 1 end
+  ls[#ls + 1] = s:sub(a, b)
+  if not nl then break end
+  p = nl + 1
+ end
+ local vars, lab = {}, {}
+ for i = 0, 25 do vars[i] = 0 end
+ for i, l in ipairs(ls) do if l:sub(1, 1) == ":" then lab[l:sub(2)] = i end end
+ local function cl(v) return v > 1000000000 and 1000000000 or v < -1000000000 and -1000000000 or v end
+ local function vi(s) if #s == 1 then local b = s:byte(1) if b >= 97 and b <= 122 then return b - 97 end end end
+ local function val(s) local i = vi(s) if i then return vars[i] end local n = tonumber(s) return n and cl(n) or nil end
+ local function say(s)
+  local o, i = {}, 1
+  while i <= #s do
+   local c1 = s:sub(i, i)
+   if c1 == "$" and i < #s then
+    local c2 = s:sub(i + 1, i + 1)
+    if c2 == "$" then o[#o + 1] = "$" i = i + 2
+    elseif c2 == "_" then o[#o + 1] = " " i = i + 2
+    elseif vi(c2) then o[#o + 1] = tostring(vars[vi(c2)]) i = i + 2
+    else o[#o + 1] = c1 i = i + 1 end
+   else o[#o + 1] = c1 i = i + 1 end
+  end
+  term.write(table.concat(o))
+ end
+ local function toks(s)
+  local r, i = {}, 1
+  while i <= #s do
+   while i <= #s and s:byte(i) <= 32 do i = i + 1 end
+   if i > #s then break end
+   local j = i while j <= #s and s:byte(j) > 32 do j = j + 1 end
+   r[#r + 1] = s:sub(i, j - 1) i = j
+  end
+  return r
+ end
+ local pc, steps = 1, 0
+ while pc <= #ls do
+  local ln = ls[pc] pc = pc + 1
+  if ln ~= "" and ln:sub(1, 1) ~= "#" and ln:sub(1, 1) ~= ":" then
+   steps = steps + 1
+   if steps > 200000 then term.write("stas: step limit\n") return end
+   if (steps & 255) == 0 and term.key() == 27 then term.write("stas: stopped (Esc)\n") return end
+   local sp = ln:find(" ", 1, true)
+   local cmd, arg = sp and ln:sub(1, sp - 1) or ln, sp and ln:sub(sp + 1) or ""
+   local ai = 1 while ai <= #arg and arg:byte(ai) == 32 do ai = ai + 1 end arg = arg:sub(ai)
+   if cmd == "say" then say(arg) term.write("\n")
+   elseif cmd == "put" then say(arg)
+   elseif cmd == "cls" then term.clear()
+   elseif cmd == "end" then return
+   elseif cmd == "pause" then os.sleep(math.min(5000, math.max(0, tonumber(arg) or 0)))
+   elseif cmd == "goto" then local l = lab[toks(arg)[1] or ""] if not l then return end pc = l
+   elseif cmd == "ask" then
+    local v = vi(toks(arg)[1] or "") if not v then return end
+    local inp, i, neg, d, n = term.readline(), 1, false, 0, 0
+    while i <= #inp and inp:byte(i) == 32 do i = i + 1 end
+    if inp:sub(i, i) == "-" then neg = true i = i + 1 end
+    while i <= #inp do local b = inp:byte(i) if b < 48 or b > 57 then break end if n < 100000000 then n = n * 10 + (b - 48) end d = d + 1 i = i + 1 end
+    vars[v] = d > 0 and cl(neg and -n or n) or -1
+   elseif cmd == "let" then
+    local t = toks(arg) local v = vi(t[1] or "") if not v or t[2] ~= "=" or not t[3] then return end
+    if t[3] == "rnd" then local n = val(t[4] or "") if not n or n < 1 then return end vars[v] = math.random(n)
+    else
+     local a = val(t[3]) if not a then return end local r = a
+     if t[4] then
+      local b, op = val(t[5] or ""), t[4] if not b then return end
+      if op == "+" then r = a + b elseif op == "-" then r = a - b elseif op == "*" then r = a * b
+      elseif op == "/" then if b == 0 then return end r = a // b elseif op == "%" then if b == 0 then return end r = a % b else return end
+     end
+     vars[v] = cl(r)
+    end
+   elseif cmd == "if" then
+    local t = toks(arg) local a, op, b = val(t[1] or ""), t[2], val(t[3] or "")
+    if not a or not b or t[4] ~= "goto" then return end
+    if (op == "=" or op == "==") and a == b or op == "!=" and a ~= b or op == "<" and a < b or op == ">" and a > b or op == "<=" and a <= b or op == ">=" and a >= b then
+     local l = lab[t[5] or ""] if not l then return end pc = l
+    end
+   else return end
+  end
+  pump(false)
+ end
+end
+
+@@ ct-tty 7245
+--lua
+-- ct-tty - in-window 80x25 VGA TTY runner for cravgterm
+local T = {}
+local PAL = {[0]=0,0xAA,0xAA00,0xAAAA,0xAA0000,0xAA00AA,0xAA5500,0xAAAAAA,0x555555,0x5555FF,0x55FF55,0x55FFFF,0xFF5555,0xFF55FF,0xFFFF55,0xFFFFFF}
+local CHR = {}
+for i = 0, 255 do CHR[i] = i > 32 and string.char(i) or " " end
+
+function T.run(W, c, path, is_lua)
+ if c.tty then return end
+ collectgarbage()
+ local ch, at = c._tty_ch, c._tty_at
+ if not ch then ch, at = {}, {} c._tty_ch, c._tty_at = ch, at end
+ local st = {cx = 0, cy = 0, fg = 7, bg = 0, attr = 7, cur = true, dirty = true, kq = {}, aborted = false}
+ for i = 1, 2000 do ch[i] = 32 at[i] = 7 end
+ c.tty = st
+ local cs = {}
+ local function draw_grid()
+  gfx.fill(0, 0, 640, 400, 0)
+  for y = 0, 24 do
+   local row, x = y * 80, 0
+   while x < 80 do
+    local a = at[row + x + 1] local x1 = x + 1
+    while x1 < 80 and at[row + x1 + 1] == a do x1 = x1 + 1 end
+    local bg, fg = (a >> 4) & 15, a & 15
+    if bg ~= 0 then gfx.fill(x * 8, y * 16, (x1 - x) * 8, 16, PAL[bg]) end
+    local has, n = false, 0
+    for k = x, x1 - 1 do local b = ch[row + k + 1] if b > 32 then has = true end n = n + 1 cs[n] = CHR[b] or " " end
+    if has then gfx.text(x * 8, y * 16, table.concat(cs, "", 1, n), PAL[fg]) end
+    x = x1
+   end
+  end
+  if st.cur and (os.ms() // 500) % 2 == 0 then gfx.fill(st.cx * 8, st.cy * 16 + 14, 8, 2, PAL[at[st.cy * 80 + st.cx + 1] & 15]) end
+ end
+ function st.draw(s, w, h)
+  if w == 640 and h == 400 then draw_grid() return end
+  if not c.tty_surf then c.tty_surf = gfx.surface(640, 400) end
+  if c.tty_surf then gfx.target(c.tty_surf) draw_grid() gfx.target(s) gfx.scale(c.tty_surf, 0, 0, w, h)
+  else gfx.fill(0, 0, w, h, 0) draw_grid() end
+ end
+ local lt, lr = os.ms(), 0
+ local function do_reconf() W.conf.load() W.damage_all() end
+ local function pump(force)
+  if st.aborted or W.quit then error("__tty_abort__", 0) end
+  local ev, n = gfx.poll(), 0
+  while ev and n < 64 do
+   local ok, e = pcall(ev.type == "key" and W.input.key or W.input.mouse, ev)
+   if not ok then W.log("input: " .. tostring(e)) end
+   if st.aborted or W.quit then error("__tty_abort__", 0) end
+   n = n + 1 ev = gfx.poll()
+  end
+  local now = os.ms()
+  if now - lt >= 10 then
+   local dt = now - lt lt = now
+   for _, w in ipairs(W.wins) do if w.c.tick and W.visible(w) and w.c:tick(dt) then w.cdirty = true end end
+   if W.comp then W.comp.tick(dt) end
+   if #W.logs > 0 and now - W.logs[1][2] > 15000 then table.remove(W.logs, 1) W.damage(0, 0, W.sw, 90) end
+  end
+  if W.reconf then W.reconf = false pcall(do_reconf) end
+  if st.dirty then st.dirty = false if c.win then c.win.cdirty = true end end
+  if force or (c.win and c.win.cdirty) or now - lr >= 16 then lr = now pcall(W.render) end
+  if st.aborted or W.quit then error("__tty_abort__", 0) end
+ end
+ local function scroll() for i = 1, 1920 do ch[i] = ch[i + 80] at[i] = at[i + 80] end for i = 1921, 2000 do ch[i] = 32 at[i] = st.attr end end
+ local function putb(b)
+  if b == 10 then st.cx = 0 st.cy = st.cy + 1 if st.cy >= 25 then scroll() st.cy = 24 end
+  elseif b == 13 then st.cx = 0
+  elseif b == 8 then if st.cx > 0 then st.cx = st.cx - 1 end
+  elseif b == 9 then for _ = 1, 4 - (st.cx % 4) do putb(32) end
+  else
+   local idx = st.cy * 80 + st.cx + 1 ch[idx] = b at[idx] = st.attr st.cx = st.cx + 1
+   if st.cx >= 80 then st.cx = 0 st.cy = st.cy + 1 if st.cy >= 25 then scroll() st.cy = 24 end end
+  end
+ end
+ local ot, op, oe, os_sl = {}, _G.print, _G.edit, os.sleep
+ for _, k in ipairs({"clear", "at", "color", "write", "put", "fill", "key", "getkey", "readline", "cursor", "size"}) do ot[k] = term[k] end
+ function term.size() return 80, 25 end
+ function term.clear() for i = 1, 2000 do ch[i] = 32 at[i] = st.attr end st.cx, st.cy, st.dirty = 0, 0, true end
+ function term.at(x, y) st.cx = W.u.clamp(x, 0, 79) st.cy = W.u.clamp(y, 0, 24) st.dirty = true end
+ function term.color(f, b) st.fg = f & 15 if b ~= nil then st.bg = b & 15 end st.attr = (st.bg << 4) | st.fg end
+ function term.cursor(on) st.cur = not not on st.dirty = true end
+ function term.write(a, b, c2, d, e, f, g, h)
+  local v = {a, b, c2, d, e, f, g, h}
+  local n = h ~= nil and 8 or g ~= nil and 7 or f ~= nil and 6 or e ~= nil and 5 or d ~= nil and 4 or c2 ~= nil and 3 or b ~= nil and 2 or a ~= nil and 1 or 0
+  for i = 1, n do local s = tostring(v[i]) for j = 1, #s do putb(s:byte(j)) end end
+  st.dirty = true
+ end
+ function term.put(x, y, s)
+  if s == nil or y < 0 or y >= 25 then return end
+  s = tostring(s)
+  for i = 1, #s do local px = x + i - 1 if px >= 0 and px < 80 then local idx = y * 80 + px + 1 ch[idx] = s:byte(i) at[idx] = st.attr end end
+  st.dirty = true
+ end
+ function term.fill(x, y, w, h, cv)
+  local b = 32
+  if type(cv) == "number" then b = cv & 255 elseif cv ~= nil then local s = tostring(cv) if #s > 0 then b = s:byte(1) end end
+  for py = math.max(0, y), math.min(24, y + h - 1) do
+   for px = math.max(0, x), math.min(79, x + w - 1) do local idx = py * 80 + px + 1 ch[idx] = b at[idx] = st.attr end
+  end
+  st.dirty = true
+ end
+ function term.key() pump(false) if #st.kq > 0 then return table.remove(st.kq, 1) end end
+ function term.getkey() while #st.kq == 0 do pump(true) os_sl(4) end return table.remove(st.kq, 1) end
+ function term.readline()
+  local buf = ""
+  while true do
+   local k = term.getkey()
+   if k == 10 then putb(10) st.dirty = true pump(false) return buf
+   elseif k == 27 then putb(10) st.dirty = true pump(false) return ""
+   elseif k == 8 then if #buf > 0 then buf = buf:sub(1, -2) putb(8) putb(32) putb(8) st.dirty = true end
+   elseif k >= 32 and k < 256 and #buf < 159 then buf = buf .. (CHR[k] or string.char(k)) putb(k) st.dirty = true end
+  end
+ end
+ _G.print = function(a, b, c2, d, e, f, g, h)
+  local v = {a, b, c2, d, e, f, g, h}
+  local n = h ~= nil and 8 or g ~= nil and 7 or f ~= nil and 6 or e ~= nil and 5 or d ~= nil and 4 or c2 ~= nil and 3 or b ~= nil and 2 or a ~= nil and 1 or 0
+  for i = 1, n do if i > 1 then putb(9) end local s = tostring(v[i]) for j = 1, #s do putb(s:byte(j)) end end
+  putb(10) st.dirty = true
+ end
+ _G.edit = function(ep)
+  if fs.exists("/apps/cravgedit") then
+   local ew = W.run("cravgedit " .. tostring(ep))
+   if ew then
+    while not st.aborted and not W.quit do
+     local ok = false for _, w in ipairs(W.wins) do if w == ew then ok = true break end end
+     if not ok then break end
+     pump(true) os_sl(4)
+    end
+    return true
+   end
+  end
+  return false, "cravgedit not installed"
+ end
+ os.sleep = function(ms)
+  if not ms or ms <= 0 then return end
+  if ms <= 12 then os_sl(ms) return end
+  local stop = os.ms() + ms
+  while os.ms() < stop do pump(false) local rem = stop - os.ms() if rem > 0 then os_sl(math.min(10, rem)) end end
+ end
+ local ok, err = pcall(function()
+  if is_lua then dofile(path)
+  elseif fs.exists("/apps/ct-stas") then dofile("/apps/ct-stas")(fs.read(path) or "", pump)
+  else error("ct-stas missing") end
+  pump(false)
+ end)
+ for k, v in pairs(ot) do term[k] = v end
+ _G.print, _G.edit, os.sleep = op, oe, os_sl
+ if c.tty_surf then gfx.free(c.tty_surf) c.tty_surf = nil end
+ c.tty = nil
+ collectgarbage()
+ if c.win then c.win.cdirty = true end
+ if not ok and err ~= "__tty_abort__" then c:print("error: " .. tostring(err)) end
+end
+return T
 

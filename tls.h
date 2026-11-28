@@ -67,9 +67,11 @@ static int tls_wait_record(int *type, const u8 **pl, int *plen, u32 deadline) {
         if (r < 0) { tls_err = TLSE_PROTOCOL; return -1; }
         if (r > 0) return 0;
         tls_pump();
-        if (tls_peek_record(type, pl, plen) > 0) return 0;
+        r = tls_peek_record(type, pl, plen);
+        if (r < 0) { tls_err = TLSE_PROTOCOL; return -1; }
+        if (r > 0) return 0;
         if (tls_dead && tls_dead()) { tls_err = TLSE_TRANSPORT; return -1; }
-        if (tls_ms() > deadline) { tls_err = TLSE_TRANSPORT; return -1; }
+        if ((int)(tls_ms() - deadline) > 0) { tls_err = TLSE_TRANSPORT; return -1; }
     }
 }
 static int tls_send_plain_rec(u8 type, const u8 *d, int len, int ver) {
@@ -221,7 +223,7 @@ static int tls_handshake(const char *host) {
     int type, plen; const u8 *pl;
     if (tls_wait_record(&type, &pl, &plen, deadline) < 0) return -1;
     if (type == 21) { tls_err = TLSE_ALERT; tls_alert = plen >= 2 ? pl[1] : 0; return -1; }
-    if (type != 20) { tls_err = TLSE_PROTOCOL; return -1; }
+    if (type != 20 || plen != 1 || pl[0] != 1) { tls_err = TLSE_PROTOCOL; return -1; }
     tls_rpos += 5 + plen;
     if (tls_wait_record(&type, &pl, &plen, deadline) < 0) return -1;
     if (type == 21) { tls_err = TLSE_ALERT; tls_alert = plen >= 2 ? pl[1] : 0; return -1; }
@@ -255,10 +257,12 @@ static void tls_process(void) {
         int r = tls_peek_record(&type, &pl, &plen);
         if (r < 0) { tls_err = TLSE_PROTOCOL; tls_closed = 1; return; }
         if (r == 0) return;
-        if (type == 23 && tls_up) {
+        if (type == 23 && tls_up && tls_plain) {
             int olen;
             if (tls_decrypt(23, pl, plen, &olen) < 0) { tls_closed = 1; tls_rpos += 5 + plen; return; }
-            int room = tls_pmax - tls_plen, c = olen < room ? olen : room;
+            int room = tls_pmax - tls_plen;
+            if (room < 0) room = 0;
+            int c = olen < room ? olen : room;
             for (int i = 0; i < c; i++) tls_plain[tls_plen + i] = tls_rec[i];
             tls_plen += c;
             if (c < olen) tls_poverflow = 1;

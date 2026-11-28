@@ -84,6 +84,7 @@ static int ip_send_to(const u8 *dmac, u32 src, u32 dst, u8 proto, const u8 *pl, 
 }
 static void net_poll(void);
 static const u8 *net_mac_for(u32 dst) {
+    if (net_abort && net_abort()) return 0;
     u32 hop = ((dst & nmask) == (nip & nmask)) ? dst : ngw;
     if (!hop) return 0;
     const u8 *m = arp_find(hop);
@@ -134,7 +135,7 @@ static int net_ping(u32 dst, u16 seq, u32 timeout, u32 *rtt) {
     ip_send_to(m, nip, dst, 1, p, 40);
     while (ms_now() - t0 < timeout) {
         net_poll();
-        if (ping_rx && ping_seq_rx == seq) { *rtt = ms_now() - t0; return 0; }
+        if (ping_rx && ping_seq_rx == seq) { if (rtt) *rtt = ms_now() - t0; return 0; }
         if (net_abort && net_abort()) return -1;
     }
     return -1;
@@ -156,7 +157,7 @@ static void dhcp_in(const u8 *d, int len) {
         if (i + 2 + ol > len) break;
         const u8 *o = d + i + 2;
         switch (d[i]) {
-            case 53: type = o[0]; break;
+            case 53: if (ol >= 1) type = o[0]; break;
             case 1:  if (ol >= 4) mask = rd32(o); break;
             case 3:  if (ol >= 4) gw = rd32(o); break;
             case 6:  if (ol >= 4) dns = rd32(o); break;
@@ -208,7 +209,7 @@ static int net_dhcp_ex(int tries, u32 ms) {
         dhcp_got = 0;
         w = dhcp_wait(5, ms);
         if (w < 0) break;
-        if (w) {
+        if (w && dhcp_yi) {
             nip = dhcp_yi;
             nmask = dhcp_mask_ ? dhcp_mask_ : 0xFFFFFF00u;
             ngw = dhcp_gw_; ndns = dhcp_dns_;
@@ -232,6 +233,7 @@ static int dns_skip(const u8 *d, int len, int i) {
         int c = d[i];
         if (c == 0) return i + 1;
         if ((c & 0xC0) == 0xC0) return (i + 2 <= len) ? i + 2 : -1;
+        if (c > 63 || i + 1 + c >= len) return -1;
         i += c + 1;
     }
     return -1;
@@ -265,6 +267,7 @@ static void tcp_emit(u8 flags, const u8 *data, int len) {
     be32(h + 4, tcp_snd_nxt); be32(h + 8, (flags & 0x10) ? tcp_rcv_nxt : 0);
     h[12] = (hl / 4) << 4; h[13] = flags; be16(h + 14, 8192); be16(h + 16, 0); be16(h + 18, 0);
     if (hl == 24) { h[20] = 2; h[21] = 4; be16(h + 22, 1460); }
+    if (hl + len > 1500) len = 1500 - hl;
     for (int i = 0; i < len; i++) h[hl + i] = data[i];
     be16(h + 16, tcp_sum(nip, tcp_rip, h, hl + len));
     int res = ip_send_to(tcp_dmac, nip, tcp_rip, 6, h, hl + len);
@@ -314,19 +317,29 @@ static void tcp_in(u32 src, u32 dst, const u8 *seg, int len) {
         }
         return;
     }
+    if (fl & 0x02) {
+        if (seq + 1 == tcp_rcv_nxt) tcp_emit(0x10, 0, 0);
+        return;
+    }
     if (fl & 0x10) {
         if ((int)(ack - tcp_snd_una) > 0 && (int)(ack - tcp_snd_nxt) <= 0) tcp_snd_una = ack;
     }
     if (dl > 0 || (fl & 0x01)) {
+        if (dl > 0 && (int)(tcp_rcv_nxt - seq) > 0) {
+            u32 skip = tcp_rcv_nxt - seq;
+            if (skip <= (u32)dl) { d += skip; dl -= (int)skip; seq = tcp_rcv_nxt; }
+        }
         if (seq == tcp_rcv_nxt) {
-            if (dl > 0) {
-                int room = tcp_bmax - tcp_blen, n = dl < room ? dl : room;
+            if (dl > 0 && tcp_buf) {
+                int room = tcp_bmax - tcp_blen;
+                if (room < 0) room = 0;
+                int n = dl < room ? dl : room;
                 for (int i = 0; i < n; i++) tcp_buf[tcp_blen + i] = d[i];
                 tcp_blen += n;
                 if (n < dl) tcp_overflow = 1;
                 tcp_rcv_nxt += dl;
             }
-            if (fl & 0x01) { tcp_rcv_nxt++; tcp_fin = 1; }
+            if (fl & 0x01) { if (!tcp_fin) tcp_rcv_nxt++; tcp_fin = 1; }
         }
         tcp_emit(0x10, 0, 0);                 /* ACK; при потере/дубле - с ожидаемым номером */
     }
@@ -379,7 +392,7 @@ static void dns_parse(const u8 *d, int len) {            /* dns_done: 1 - адр
     dns_rcode = flags & 15; dns_rlen = len; dns_an = rd16(d + 6);
     if (flags & 15) { dns_done = 2; return; }
     int qd = rd16(d + 4), an = rd16(d + 6), i = 12;
-    for (int q = 0; q < qd; q++) { i = dns_skip(d, len, i); if (i < 0) return; i += 4; }
+    for (int q = 0; q < qd; q++) { i = dns_skip(d, len, i); if (i < 0 || i + 4 > len) return; i += 4; }
     for (int a = 0; a < an; a++) {
         i = dns_skip(d, len, i);
         if (i < 0 || i + 10 > len) return;
@@ -393,6 +406,7 @@ static void dns_parse(const u8 *d, int len) {            /* dns_done: 1 - адр
 }
 static void dns_in(const u8 *d, int len) { dns_parse(d, len); }
 static int dns_build(const char *name, u8 *q) {           /* возвращает длину запроса или 0 */
+    if (!name || !*name) return 0;
     for (int i = 0; i < 12; i++) q[i] = 0;
     be16(q, ++dns_id); be16(q + 2, 0x0100); be16(q + 4, 1);
     int i = 12;
@@ -411,6 +425,7 @@ static int dns_build(const char *name, u8 *q) {           /* возвращае�
 }
 static u8 dns_tcpbuf[1400] XBSS;
 static int dns_tcp(u32 srv, const u8 *q, int qlen) {      /* тот же запрос по TCP/53; 1 если получен ответ */
+    if (qlen <= 0 || qlen > 300) return 0;
     u8 *sbuf = tcp_buf; int smax = tcp_bmax;
     int prev = dns_done, prc = dns_rcode, got = 0;
     dns_done = 0;
@@ -423,8 +438,12 @@ static int dns_tcp(u32 srv, const u8 *q, int qlen) {      /* тот же зап�
             u32 t0 = ms_now();
             while (ms_now() - t0 < 1500) {
                 net_poll();
-                if (tcp_blen >= 2) { int rl = rd16(tcp_buf); if (tcp_blen >= 2 + rl) { dns_parse(tcp_buf + 2, rl); break; } }
-                if (tcp_fin || tcp_rst || tcp_state == TCP_CLOSED || (net_abort && net_abort())) break;
+                if (tcp_blen >= 2) {
+                    int rl = rd16(tcp_buf);
+                    if (2 + rl > tcp_bmax) break;
+                    if (tcp_blen >= 2 + rl) { dns_parse(tcp_buf + 2, rl); break; }
+                }
+                if (tcp_overflow || tcp_fin || tcp_rst || tcp_state == TCP_CLOSED || (net_abort && net_abort())) break;
             }
         }
         tcp_close();
@@ -531,6 +550,7 @@ static void net_poll(void) {
     for (int iter = 0; iter < 16; iter++) {
         int n = nic_rx(rxb, sizeof rxb);
         if (n < 14) break;
+        if (n > (int)sizeof rxb) n = sizeof rxb;
         st_rx++;
         u16 type = rd16(rxb + 12);
         const u8 *p = rxb + 14;

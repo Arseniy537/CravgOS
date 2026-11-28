@@ -46,9 +46,11 @@ return function(W)
         local function act(nm, cmd) return {{name = nm, a = cmd and {command = cmd} or {}}} end
         local it = {}
         if fs.exists("/apps/cravgterm") then it[#it + 1] = {label = "Terminal", acts = act("Execute", "cravgterm")} end
+        if fs.exists("/apps/cravgweb") then it[#it + 1] = {label = "Web", acts = act("Execute", "cravgweb")} end
         if fs.exists("/apps/cravgfm") then it[#it + 1] = {label = "Files", acts = act("Execute", "cravgfm")} end
         if fs.exists("/apps/cravgedit") then it[#it + 1] = {label = "Editor", acts = act("Execute", "cravgedit")} end
         if fs.exists("/apps/cravgpaint") then it[#it + 1] = {label = "Paint", acts = act("Execute", "cravgpaint")} end
+        if fs.exists("/apps/cravgconf") then it[#it + 1] = {label = "Settings", acts = act("Execute", "cravgconf")} end
         if fs.exists("/apps/cravgrun") then it[#it + 1] = {label = "Launcher", acts = act("Execute", "cravgrun")} end
         if #it > 0 then it[#it + 1] = {sep = true} end
         it[#it + 1] = {label = "Templates  >", sub = "tpl-menu"}

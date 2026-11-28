@@ -18,7 +18,8 @@
 #ifndef LUAGFX_H
 #define LUAGFX_H
 enum { G_INIT = C_EXT, G_CLOSE, G_SIZE, G_SIZEOF, G_MEM, G_SURF, G_FREE, G_TARGET, G_CLIP, G_FILL, G_RAW, G_PX, G_TEXT, G_TEXTW,
-       G_BLIT, G_SCALE, G_GRAD, G_ROUND, G_SHADOW, G_BMP, G_FLIP, G_POLL, G_MOUSE, G_SETMOUSE, G_MODS, G_SHOT, G_SUSPEND, O_EXEC };
+       G_BLIT, G_SCALE, G_GRAD, G_ROUND, G_SHADOW, G_BMP, G_FLIP, G_POLL, G_MOUSE, G_SETMOUSE, G_MODS, G_SHOT, G_SUSPEND, O_EXEC,
+       W_OPEN, W_LINE, W_LINK };
 
 /* среда: ядро (или тест) определяет эти функции до подключения файла */
 #ifndef GX_KBD_PENDING
@@ -82,6 +83,14 @@ static void gx_closeall(void) {                                 /* освобо�
     gx_target(0);
     if (gx_wm) { gx_wm = 0; GX_RELEASE_HOOK(); }
 }
+#ifdef LUA_WEB
+static int lua_web_abort(void) {
+    if (!gx_wm) return key_poll() == 27;
+    gx_pump();
+    for (u32 i = gx_qh; i != gx_qt; i++) if (gx_q[i & 63].k == 27) { gx_qh = gx_qt; return 1; }
+    return 0;
+}
+#endif
 static int cfn_gfx_rgb(struct lval *a, int n, int i, u32 *out) { lint v; if (!arg_i(a, n, i, &v)) return 0; *out = (u32)v & 0xFFFFFF; return 1; }
 static int lua_ext(int id, struct lval *a, int n) {
     lint x, y, w, h, r, v;
@@ -106,6 +115,58 @@ static int lua_ext(int id, struct lval *a, int n) {
         if (m < 0) { L.rv[0] = LNIL; L.rv[1] = lcstr_v("command is not allowed here"); return 2; }
         return ret1(lstr_v(buf, (u32)m));
     }
+#ifdef LUA_WEB
+    if (id == W_OPEN) {
+        const char *u = ""; u32 ul = 0;
+        if (n > 0 && a[0].t != LT_NIL && !arg_s(a, n, 0, &u, &ul)) return 0;
+        char furl[256], title[80], err[160];
+        int nl = 0, nlk = 0;
+        web_abort_cb = lua_web_abort;
+        int ok = web_c_open(u, furl, (int)sizeof furl, title, (int)sizeof title, &nl, &nlk, err, (int)sizeof err);
+        web_abort_cb = 0;
+        L.rv[0] = lbool_v(ok);
+        L.rv[1] = lcstr_v(furl);
+        L.rv[2] = lcstr_v(title);
+        L.rv[3] = lint_v(ok ? nl : 0);
+        L.rv[4] = lint_v(ok ? nlk : 0);
+        L.rv[5] = lcstr_v(ok ? "" : err);
+        return 6;
+    }
+    if (id == W_LINE) {
+        if (!arg_i(a, n, 0, &x)) return 0;
+        struct ltab *lt = lnewtab();
+        int idx = (int)x - 1;
+        if (idx >= 0 && idx < pg_lines) {
+            int len = pg_len[idx];
+            if (len > PG_W) len = PG_W;
+            while (len > 0 && pg_ch[idx][len - 1] == ' ') len--;
+            int p = 0, rno = 0;
+            while (p < len && !L.err) {
+                u8 at = pg_at[idx][p];
+                u16 lk = pg_lk[idx][p];
+                char seg[PG_W + 1]; int sn = 0;
+                while (p < len && pg_lk[idx][p] == lk &&
+                       (pg_at[idx][p] == at || (!pg_im[idx] && pg_ch[idx][p] == ' ')) && sn < PG_W) {
+                    u8 ch = pg_ch[idx][p++];
+                    seg[sn++] = (ch < 32) ? ' ' : (char)ch;
+                }
+                seg[sn] = 0;
+                struct ltab *rt = lnewtab();
+                lsetfield(rt, "t", lstr_v(seg, (u32)sn));
+                lsetfield(rt, "c", lint_v((lint)web_attr_rgb(at, pg_im[idx])));
+                if (lk > 0) lsetfield(rt, "lk", lint_v((lint)lk));
+                lrawset(lt, lint_v(++rno), ltab_v(rt));
+            }
+        }
+        return ret1(ltab_v(lt));
+    }
+    if (id == W_LINK) {
+        if (!arg_i(a, n, 0, &x)) return 0;
+        char u[256];
+        if (!web_c_link((int)x, u, (int)sizeof u)) return ret1(LNIL);
+        return ret1(lcstr_v(u));
+    }
+#endif
     if (id == G_INIT) {
         if (!gx_ok) { L.rv[0] = LNIL; L.rv[1] = lcstr_v("no pixel mode (boot with wmboot)"); return 2; }
         GX_MOUSE_INIT();
@@ -232,6 +293,9 @@ static void lua_ext_init(void) {
         {"gfx","text",G_TEXT},{"gfx","textw",G_TEXTW},{"gfx","blit",G_BLIT},{"gfx","scale",G_SCALE},{"gfx","grad",G_GRAD},{"gfx","round",G_ROUND},
         {"gfx","shadow",G_SHADOW},{"gfx","bmp",G_BMP},{"gfx","flip",G_FLIP},{"gfx","poll",G_POLL},{"gfx","mouse",G_MOUSE},{"gfx","setmouse",G_SETMOUSE},
         {"gfx","mods",G_MODS},{"gfx","shot",G_SHOT},{"gfx","suspend",G_SUSPEND},{"os","exec",O_EXEC},
+#ifdef LUA_WEB
+        {"web","open",W_OPEN},{"web","line",W_LINE},{"web","link",W_LINK},
+#endif
     };
     for (unsigned i = 0; i < sizeof xr / sizeof xr[0]; i++) lua_regfn(xr[i].lib, xr[i].name, xr[i].id);
 }

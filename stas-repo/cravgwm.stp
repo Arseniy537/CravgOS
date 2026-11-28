@@ -1,7 +1,7 @@
 --stas-bundle
-@@ cravgwm 3205
+@@ cravgwm 3224
 --lua
---needs cravgbar cravgbg cravgrun cravgterm cravgfm cravgedit cravgpaint cwm-doc
+--needs cravgbar cravgbg cravgrun cravgterm cravgfm cravgedit cravgpaint cravgweb cravgconf cwm-doc
 --members cwm-act cwm-comp cwm-conf cwm-deco cwm-input cwm-menu cwm-paint cwm-ui cwm-util cwm-win cwm-wops cwm-xml cwm-xmlf
 -- cravgwm - floating window manager in the style of Openbox (configuration: /etc/cravgwm/*.xml)
 if CWM then return CWM end
@@ -319,7 +319,7 @@ return function(W)
   end
 end
 
-@@ cwm-conf 7659
+@@ cwm-conf 7730
 --lua
 -- cwm-conf - reads /etc/cravgwm/rc.xml (module of cravgwm)
 return function(W)
@@ -370,6 +370,7 @@ return function(W)
       {"A-F4", "Close"}, {"W-Return", "Execute", "cravgterm"}, {"W-t", "Execute", "cravgterm"},
       {"W-d", "Execute", "cravgrun"}, {"W-r", "Execute", "cravgrun"}, {"W-e", "Execute", "cravgfm"},
       {"W-g", "Execute", "cravgedit"}, {"W-p", "Execute", "cravgpaint"},
+      {"W-w", "Execute", "cravgweb"}, {"W-c", "Execute", "cravgconf"},
       {"A-Tab", "NextWindow"}, {"C-A-BackSpace", "Exit"}, {"W-m", "ToggleMaximize"}
     }) do add_k(cfg, b[1], {{name = b[2], a = b[3] and {command = b[3]} or {}}}) end
     for i = 1, 4 do
@@ -658,7 +659,7 @@ return function(W)
   end
 end
 
-@@ cwm-menu 7159
+@@ cwm-menu 7392
 --lua
 -- cwm-menu - Openbox-style menus from /etc/cravgwm/menu.xml (module of cravgwm)
 return function(W)
@@ -707,9 +708,11 @@ return function(W)
         local function act(nm, cmd) return {{name = nm, a = cmd and {command = cmd} or {}}} end
         local it = {}
         if fs.exists("/apps/cravgterm") then it[#it + 1] = {label = "Terminal", acts = act("Execute", "cravgterm")} end
+        if fs.exists("/apps/cravgweb") then it[#it + 1] = {label = "Web", acts = act("Execute", "cravgweb")} end
         if fs.exists("/apps/cravgfm") then it[#it + 1] = {label = "Files", acts = act("Execute", "cravgfm")} end
         if fs.exists("/apps/cravgedit") then it[#it + 1] = {label = "Editor", acts = act("Execute", "cravgedit")} end
         if fs.exists("/apps/cravgpaint") then it[#it + 1] = {label = "Paint", acts = act("Execute", "cravgpaint")} end
+        if fs.exists("/apps/cravgconf") then it[#it + 1] = {label = "Settings", acts = act("Execute", "cravgconf")} end
         if fs.exists("/apps/cravgrun") then it[#it + 1] = {label = "Launcher", acts = act("Execute", "cravgrun")} end
         if #it > 0 then it[#it + 1] = {sep = true} end
         it[#it + 1] = {label = "Templates  >", sub = "tpl-menu"}

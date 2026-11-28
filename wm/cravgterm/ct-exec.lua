@@ -1,0 +1,70 @@
+--lua
+-- ct-exec - command routing for cravgterm (calls run_out from cravgterm.lua for os.exec allowlist)
+local GM = {fm = "cravgfm", edit = "cravgedit", paint = "cravgpaint", run = "cravgrun", bg = "cravgbg", web = "cravgweb", browse = "cravgweb", conf = "cravgconf", settings = "cravgconf"}
+local TA = {luaide = 1, tetris = 1, calendar = 1, ["cwm-doc"] = 1, nim = 1, tower = 1, math = 1, dice = 1, fact = 1, bench = 1}
+local CO = {wm = 1, wmboot = 1, textboot = 1, reboot = 1, halt = 1, crashtest = 1, gui = 1, desktop = 1, gfx = 1}
+local CF = {termconf = "cravgterm.xml", config = "cravgterm.xml", fetchconf = "fetch.xml", webconf = "cravgweb.xml"}
+
+return function(W, c, run_out, mod, line)
+ local U = W.u
+ local function ensure(pkg)
+  if fs.exists("/apps/" .. pkg) then return true end
+  c:print("installing " .. pkg .. "...")
+  run_out("stas install " .. pkg)
+  return fs.exists("/apps/" .. pkg)
+ end
+ c:print(c.prompt .. line)
+ line = U.trim(line)
+ if line == "" then return end
+ c.hist[#c.hist + 1] = line c.hi = 0
+ local sp = line:find(" ", 1, true)
+ local cmd, rest = line:sub(1, (sp or #line + 1) - 1), sp and U.trim(line:sub(sp + 1)) or ""
+ if c.alias[cmd] then
+  line = c.alias[cmd] .. (rest ~= "" and (" " .. rest) or "")
+  sp = line:find(" ", 1, true)
+  cmd, rest = line:sub(1, (sp or #line + 1) - 1), sp and U.trim(line:sub(sp + 1)) or ""
+ end
+ if cmd == "clear" or cmd == "cls" then c.lines = {}
+ elseif cmd == "exit" or cmd == "quit" then W.close(c.win)
+ elseif cmd == "whoami" then if not run_out("whoami") and not run_out("user") then c:print("user") end
+ elseif cmd == "ver" then if not run_out("ver") then c:print("Cravgos 0.9.2") end
+ elseif cmd == "help" then
+  c:print("builtins: clear cls exit quit whoami ver help lua reconfig rctpl [NAME]\ngui: web [url] conf fm edit paint run bg termconf fetchconf webconf\ngames/tty: matrix snake guess rps luaide tetris calendar cwm-doc nim tower math\nshell: fastfetch ls cd cat cp mv rm tree df ping nslookup curl stas ...")
+ elseif CF[cmd] then
+  if fs.exists("/apps/cravgedit") then W.run("cravgedit /etc/cravgwm/" .. CF[cmd]) else c:print("cravgedit not installed") end
+ elseif cmd == "reconfig" then c:reload() W.reconf = true c:print("reconfigured")
+ elseif cmd == "rctpl" then
+  if rest == "" then local l = fs.list("/etc/cravgwm/tpl") or {} c:print("templates: default dark compact classic" .. (#l > 0 and (" | /etc/cravgwm/tpl: " .. table.concat(l, " ")) or ""))
+  else W.act.ApplyTemplate(c, {template = rest}) c:print("applied template: " .. rest) end
+ elseif cmd == "lua" then
+  if rest:sub(1, 1) == "/" and fs.exists(rest) then local tm = mod("ct-tty") if tm then tm.run(W, c, rest, true) else c:print("ct-tty missing") end
+  else
+   local f, e = load("return " .. rest, "=term") if not f then f, e = load(rest, "=term") end
+   if not f then c:print(e) else local r = {pcall(f)} if not r[1] then c:print(tostring(r[2])) else local o = {} for i = 2, #r do o[#o + 1] = tostring(r[i]) end c:print(table.concat(o, "  ")) end end
+  end
+ elseif cmd == "matrix" or cmd == "snake" or cmd == "guess" or cmd == "rps" then
+  local gm = mod("ct-games") if gm then gm.start(c, cmd) else c:print("ct-games missing") end
+ elseif GM[cmd] then
+  local app = GM[cmd]
+  if fs.exists("/apps/" .. app) or ((cmd == "web" or cmd == "browse" or cmd == "conf" or cmd == "settings") and ensure(app)) then
+   W.run(app .. (rest ~= "" and (" " .. rest) or ""))
+  else c:print(app .. " not installed (run: stas install " .. app .. ")") end
+ elseif cmd == "stas" then
+  local sp2 = rest:find(" ", 1, true)
+  local sub, arg = rest:sub(1, (sp2 or #rest + 1) - 1), sp2 and U.trim(rest:sub(sp2 + 1)) or ""
+  if sub == "run" and arg ~= "" then c:exec(arg) else local ok, e = run_out(line) if not ok then c:print(tostring(e)) end end
+ else
+  local ap = "/apps/" .. cmd
+  if TA[cmd] and not fs.exists(ap) then ensure(cmd) end
+  local src = (not W.apps[cmd] and fs.exists(ap)) and fs.read(ap) or nil
+  local is_lua = src ~= nil and src:sub(1, 5) == "--lua"
+  if W.apps[cmd] ~= nil or (is_lua and src:find("M.new", 1, true) ~= nil) then W.run(line)
+  elseif src ~= nil then local tm = mod("ct-tty") if tm then tm.run(W, c, ap, is_lua) else c:print("ct-tty missing") end
+  elseif TA[cmd] then c:print(cmd .. " not installed (run: stas install " .. cmd .. ")")
+  elseif CO[cmd] then c:print(cmd .. ": run from text console (Ctrl+Alt+BackSpace exits WM)")
+  else
+   local ok, e = run_out(line)
+   if not ok then c:print(e and e:find("not allowed", 1, true) and ("unknown command: " .. cmd .. "  (try 'help')") or tostring(e)) end
+  end
+ end
+end

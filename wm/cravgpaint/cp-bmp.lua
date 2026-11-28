@@ -87,10 +87,13 @@ return function(W, c, CW, CH, stitle)
     stitle()
   end
   local function le32(v) return string.char(v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >> 24) & 255) end
+  local function def_bmp() local d = c.savedir or "/home" return (d == "/" and "" or d) .. "/art1.bmp" end
   function P.save_bmp(p)
     p = U.trim(p or "")
-    if p == "" then p = "/home/art1.bmp" end
-    if p:sub(1, 6) == "/home/" and not fs.exists("/home") then fs.mkdir("/home") end
+    if p == "" then p = def_bmp() end
+    if p:sub(1, 6) == "/home/" and not fs.exists("/home") then fs.mkdir("/home")
+    elseif p:sub(1, 5) == "/lua/" and not fs.exists("/lua") then fs.mkdir("/lua")
+    elseif p:sub(1, 6) == "/docs/" and not fs.exists("/docs") then fs.mkdir("/docs") end
     local stride = (CW * 4 + 31) // 32 * 4
     local sz = 118 + stride * CH
     local out = {"BM", le32(sz), "\0\0\0\0", le32(118), le32(40), le32(CW), le32(CH), "\1\0\4\0", le32(0), le32(stride * CH), le32(2835), le32(2835), le32(16), le32(0)}
@@ -114,7 +117,7 @@ return function(W, c, CW, CH, stitle)
     return true
   end
   function P.set_wall()
-    local p = c.path ~= "" and c.path or "/home/art1.bmp"
+    local p = c.path ~= "" and c.path or def_bmp()
     if not P.save_bmp(p) then return end
     if not fs.exists("/etc") then fs.mkdir("/etc") end
     if not fs.exists("/etc/cravgwm") then fs.mkdir("/etc/cravgwm") end

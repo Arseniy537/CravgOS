@@ -575,7 +575,9 @@ static void stas_list(void) {
         cnt++;
         puts(stas_node(e.name) >= 0 ? "[x] " : "[ ] ");
         puts(e.name);
-        for (int k = slen(e.name); k < 14; k++) putc(' ');
+        int pad = 14 - slen(e.name);
+        if (pad < 1) pad = 1;
+        while (pad--) putc(' ');
         putu(e.size); puts(" B  ");
         for (int k = 0; k < e.dlen && k < 50; k++) putc(e.desc[k]);
         putc('\n');
@@ -637,31 +639,32 @@ static void stas_install_bundle(const char *name, const struct stas_ent *e, cons
         puts(cr ? "stas: the bundle has CRLF line endings: keep repository files in LF form\n" : "stas: bundle size or SHA-256 differs from the index - rejected\n");
         return;
     }
-    int p = 0, files = 0, entry = 0;
+    int p = 0, files = 0, entry = 0, ok = 1;
     while (p < n && b[p] != '\n') p++;
     p++;
     int prev_ns = stas_nosync;
     stas_nosync = 1;
     while (p < n) {
-        if (!(b[p] == '@' && p + 3 < n && b[p + 1] == '@' && b[p + 2] == ' ')) { puts("stas: damaged bundle\n"); break; }
+        if (!(b[p] == '@' && p + 3 < n && b[p + 1] == '@' && b[p + 2] == ' ')) { ok = 0; puts("stas: damaged bundle\n"); break; }
         p += 3;
         char nm[24]; int k = 0;
         while (p < n && b[p] != ' ' && k < 23) nm[k++] = b[p++];
         nm[k] = 0;
+        if (p >= n || b[p] != ' ') { ok = 0; puts("stas: damaged bundle\n"); break; }
         int sz = 0, dg = 0;
         p++;
         while (p < n && b[p] >= '0' && b[p] <= '9' && sz < 100000) { sz = sz * 10 + (b[p] - '0'); p++; dg++; }
-        if (p >= n || b[p] != '\n' || !dg || !stas_okname(nm) || sz > FS_FSZ || p + 1 + sz > n) { puts("stas: damaged bundle\n"); break; }
+        if (p >= n || b[p] != '\n' || !dg || !stas_okname(nm) || sz > FS_FSZ || p + 1 + sz > n) { ok = 0; puts("stas: damaged bundle\n"); break; }
         p++;
         int r = stas_put(nm, b + p, sz);
-        if (r < 0) { fs_err(r); break; }
+        if (r < 0) { ok = 0; fs_err(r); break; }
         if (streq(nm, name)) entry = 1;
         files++; p += sz;
         if (p < n && b[p] == '\n') p++;
     }
     stas_nosync = prev_ns;
     if (!stas_nosync && stas_dirty) { fs_sync(); stas_dirty = 0; }
-    if (!files) return;
+    if (!ok || !files) return;
     puts("Installed "); puts(name); puts(" ("); putu((u32)files); puts(files == 1 ? " file, " : " files, "); putu((u32)n); puts(" B, sha256 ok). Run it: "); puts(name); putc('\n');
     if (!entry) puts("stas: warning - the bundle has no file named like the package\n");
     stas_install_needs(name);
@@ -938,7 +941,9 @@ static void cmd_stas(char *args) {
             const char *off = "offline";
             int r = stas_put(".repo", off, slen(off));
             if (r < 0) fs_err(r); else { puts("Repository set to offline (built-in). Now run: stas update\n"); }
-        } else if ((a[0] == 'h' && a[1] == 't' && a[2] == 't' && a[3] == 'p') && slen(a) < 190) {
+        } else if (a[0] == 'h' && a[1] == 't' && a[2] == 't' && a[3] == 'p' &&
+                   ((a[4] == ':' && a[5] == '/' && a[6] == '/') || (a[4] == 's' && a[5] == ':' && a[6] == '/' && a[7] == '/')) &&
+                   slen(a) < 190) {
             int r = stas_put(".repo", a, slen(a));
             if (r < 0) fs_err(r); else { puts("Repository set. Now run: stas update\n"); }
         } else puts("stas: the URL must start with http:// or https:// (or 'default', 'host', 'offline')\n");

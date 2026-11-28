@@ -18,7 +18,7 @@ static void cpuid(u32 leaf, u32 *a, u32 *b, u32 *c, u32 *d) {
 }
 
 #define XBSS __attribute__((section(".bss.xbig")))
-static int gx_ok;
+static int gx_ok, gx_wm, gx_w, gx_h;
 static int fbc_force;
 static void fbc_sync(void);
 
@@ -39,7 +39,10 @@ static void cursor(void) {
 static int fbc_cur = 1;                              /* курсор консоли виден (для пиксельного режима) */
 static void cursor_hide(void) { fbc_cur = 0; if (!gx_ok) { outb(0x3D4, 0x0A); outb(0x3D5, 0x20); } }
 static void cursor_show(void) { fbc_cur = 1; if (!gx_ok) { outb(0x3D4, 0x0A); outb(0x3D5, 14); outb(0x3D4, 0x0B); outb(0x3D5, 15); } }
+static char *cap_buf;                               /* если задан - вывод уходит в буфер (os.exec), а не на экран */
+static int cap_n, cap_max;
 static void clear(void) {
+    if (cap_buf) return;
     for (int i = 0; i < W * H; i++) vga[i] = (color << 8) | ' ';
     cx = cy = 0; cursor();
     if (gx_ok) { fbc_force = 1; fbc_sync(); }
@@ -49,10 +52,9 @@ static void scroll(void) {
     for (int i = W * (H - 1); i < W * H; i++) vga[i] = (color << 8) | ' ';
     cy = H - 1;
 }
-static char *cap_buf;                               /* если задан - вывод уходит в буфер (os.exec), а не на экран */
-static int cap_n, cap_max;
 static void putc(char c) {
     if (cap_buf) { if (cap_n < cap_max) cap_buf[cap_n++] = c; return; }
+    if (gx_wm) return;
     if (c == '\n') { cx = 0; cy++; }
     else if (c == '\b') { if (cx > 0) { cx--; vga[cy * W + cx] = (color << 8) | ' '; } }
     else { vga[cy * W + cx] = (color << 8) | (u8)c; if (++cx >= W) { cx = 0; cy++; } }
@@ -101,7 +103,7 @@ static int disk_loading = 0;
 static void theme_apply(int i) {
     th = &themes[i];
     color = th->base;
-    clear();
+    if (!cap_buf) clear();
     if (!disk_loading) disk_save();
 }
 static int theme_index(void) { return (int)(th - themes); }
@@ -707,11 +709,60 @@ static u32 ram_used_kib(void) {      /* статический след ядра
     return ((u32)(__bss_end - _start16) + (u32)(__bigbss_end - __bigbss_start)) / 1024u;
 }
 static void put_mib(u32 kib) { putu(kib / 1024); putc('.'); putu((kib % 1024) * 10 / 1024); }
-static void kv(const char *k, const char *v) {
-    color = th->path; puts(k); color = th->base; puts(": "); puts(v);
+static int xml_get_attr(const char *s, int len, const char *tag, const char *attr, char *out, int max) {
+    int i = 0;
+    while (i < len) {
+        if (s[i] != '<') { i++; continue; }
+        if (i + 3 < len && s[i + 1] == '!' && s[i + 2] == '-' && s[i + 3] == '-') {
+            i += 4;
+            while (i + 2 < len && !(s[i] == '-' && s[i + 1] == '-' && s[i + 2] == '>')) i++;
+            i = (i + 2 < len) ? i + 3 : len;
+            continue;
+        }
+        if (i + 1 < len && (s[i + 1] == '?' || s[i + 1] == '!' || s[i + 1] == '/')) {
+            while (i < len && s[i] != '>') i++;
+            i++; continue;
+        }
+        int j = i + 1; char q = 0;
+        while (j < len && (q || s[j] != '>')) {
+            if (q) { if (s[j] == q) q = 0; }
+            else if (s[j] == '"' || s[j] == '\'') q = s[j];
+            j++;
+        }
+        int ns = i + 1, ne = ns;
+        while (ne < j && s[ne] != ' ' && s[ne] != '\t' && s[ne] != '\n' && s[ne] != '\r' && s[ne] != '/') ne++;
+        if (name_is(s + ns, ne - ns, tag) && tag_attr(s + ns, s + j, attr, out, max)) return 1;
+        i = (j < len) ? j + 1 : len;
+    }
+    return 0;
+}
+static int csv_has(const char *csv, const char *key) {
+    int kl = slen(key);
+    const char *p = csv;
+    while (*p) {
+        while (*p == ',' || *p == ' ' || *p == '\t') p++;
+        const char *s = p;
+        while (*p && *p != ',') p++;
+        const char *e = p;
+        while (e > s && (e[-1] == ' ' || e[-1] == '\t')) e--;
+        if (e - s == kl) {
+            int ok = 1;
+            for (int i = 0; i < kl; i++) if (h_lc(s[i]) != h_lc(key[i])) { ok = 0; break; }
+            if (ok) return 1;
+        }
+    }
+    return 0;
+}
+static u8 cfg_vga_col(const char *s, u8 def) {
+    if (!s || !*s) return def;
+    const char *p = s; int v = atoi_(&p);
+    return (p != s && !*p && v >= 1 && v <= 15) ? (u8)v : def;
+}
+static void kv_c(const char *k, const char *v, u8 kc, u8 vc) {
+    color = kc; puts(k); color = vc; puts(": "); puts(v);
 }
 static void fetch(void) {
-    static const char *logo[8] = {
+    static const char *const logo_crav[8] = {
         "    ########    ",
         "  ####    ####  ",
         " ###            ",
@@ -721,6 +772,57 @@ static void fetch(void) {
         "    ########    ",
         "                "
     };
+    static const char *const logo_mini[4] = {
+        "  .----.  ",
+        " /  --  \\ ",
+        " \\  --  / ",
+        "  '----'  "
+    };
+    static const char *const logo_box[6] = {
+        " +--------+ ",
+        " | CRAVG  | ",
+        " |  OS    | ",
+        " | 0.9.2  | ",
+        " +--------+ ",
+        "            "
+    };
+    char f_logo[16] = "cravgos";
+    char f_os[48] = "Cravgos 0.9.2 x86_64";
+    char f_show[128] = "os,kernel,uptime,shell,display,cpu,memory,network,files,palette";
+    u8 logoc = th->path, keyc = th->path, titlec = th->user, valc = th->base;
+    int fi = fs_resolve("/etc/cravgwm/fetch.xml");
+    if (fi >= 0 && !fsn[fi].dir) {
+        const char *xs = (const char *)fsdata[fi]; int xl = fsn[fi].size;
+        char tmp[16];
+        if (xml_get_attr(xs, xl, "fetch", "logo", tmp, sizeof tmp) && tmp[0]) {
+            int k = 0; while (tmp[k] && k < 15) { f_logo[k] = h_lc(tmp[k]); k++; } f_logo[k] = 0;
+        }
+        if (xml_get_attr(xs, xl, "fetch", "logocolor", tmp, sizeof tmp)) logoc = cfg_vga_col(tmp, logoc);
+        if (xml_get_attr(xs, xl, "fetch", "keycolor", tmp, sizeof tmp)) keyc = cfg_vga_col(tmp, keyc);
+        if (xml_get_attr(xs, xl, "fetch", "titlecolor", tmp, sizeof tmp)) titlec = cfg_vga_col(tmp, titlec);
+        if (xml_get_attr(xs, xl, "fetch", "valcolor", tmp, sizeof tmp)) valc = cfg_vga_col(tmp, valc);
+        xml_get_attr(xs, xl, "fetch", "osname", f_os, sizeof f_os);
+        xml_get_attr(xs, xl, "fetch", "show", f_show, sizeof f_show);
+    }
+    const char *const *lg = logo_crav; int lrows = 8; const char *lpad = "                ";
+    if (streq(f_logo, "mini")) { lg = logo_mini; lrows = 4; lpad = "          "; }
+    else if (streq(f_logo, "box")) { lg = logo_box; lrows = 6; lpad = "            "; }
+    else if (streq(f_logo, "none")) { lg = 0; lrows = 0; lpad = ""; }
+
+    u8 sec[13]; int ns = 0;
+    sec[ns++] = 0; /* user@host */
+    sec[ns++] = 1; /* separator */
+    if (csv_has(f_show, "os")) sec[ns++] = 2;
+    if (csv_has(f_show, "kernel")) sec[ns++] = 3;
+    if (csv_has(f_show, "uptime")) sec[ns++] = 4;
+    if (csv_has(f_show, "shell")) sec[ns++] = 5;
+    if (csv_has(f_show, "display")) sec[ns++] = 6;
+    if (csv_has(f_show, "cpu")) sec[ns++] = 7;
+    if (csv_has(f_show, "memory")) sec[ns++] = 8;
+    if (csv_has(f_show, "network")) sec[ns++] = 9;
+    if (csv_has(f_show, "files")) sec[ns++] = 10;
+    if (csv_has(f_show, "palette")) { sec[ns++] = 11; sec[ns++] = 12; }
+
     u32 nb[13]; char *cpu = (char *)nb;
     cpu_name(cpu);
     while (*cpu == ' ') cpu++;
@@ -729,32 +831,43 @@ static void fetch(void) {
     putc('\n');
     int ffiles, fdirs, fbytes;
     fs_usage(&ffiles, &fdirs, &fbytes);
-    for (int i = 0; i < 13; i++) {
-        color = th->path; puts(i < 8 ? logo[i] : "                "); color = th->base; puts("  ");
-        switch (i) {
-        case 0: color = th->user; puts(cur_user); color = th->base; puts("@"); color = th->user; puts(cur_host); break;
-        case 1: puts("-------------"); break;
-        case 2: kv("OS", "Cravgos 0.9.0 x86_64"); break;
-        case 3: kv("Kernel", "cravgos-kernel (64-bit long mode)"); break;
-        case 4: kv("Uptime", ""); putu(up / 60); puts(" min "); putu(up % 60); puts(" s"); break;
-        case 5: kv("Shell", "cravsh"); break;
-        case 6: kv("Display", "80x25 text mode"); break;
-        case 7: kv("CPU", cpu); break;
+    int total_rows = lrows > ns ? lrows : ns;
+    for (int i = 0; i < total_rows; i++) {
+        if (lrows > 0) { color = logoc; puts(i < lrows ? lg[i] : lpad); color = valc; puts("  "); }
+        if (i < ns) switch (sec[i]) {
+        case 0: color = titlec; puts(cur_user); color = valc; puts("@"); color = titlec; puts(cur_host); break;
+        case 1: color = valc; puts("-------------"); break;
+        case 2: kv_c("OS", f_os, keyc, valc); break;
+        case 3: kv_c("Kernel", "cravgos-kernel (64-bit long mode)", keyc, valc); break;
+        case 4: kv_c("Uptime", "", keyc, valc); putu(up / 60); puts(" min "); putu(up % 60); puts(" s"); break;
+        case 5: kv_c("Shell", cap_buf ? "cravgterm" : "cravsh", keyc, valc); break;
+        case 6:
+            kv_c("Display", "", keyc, valc);
+            if (gx_ok) { putu((u32)gx_w); putc('x'); putu((u32)gx_h); puts(gx_wm ? " 32bpp (WM)" : " 32bpp (fbcon)"); }
+            else puts("80x25 text mode");
+            break;
+        case 7: kv_c("CPU", cpu, keyc, valc); break;
         case 8: {
             u32 used = ram_used_kib();
-            kv("Memory", ""); put_mib(used); puts(" MiB / "); putu(mem); puts(" MiB (");
+            kv_c("Memory", "", keyc, valc); put_mib(used); puts(" MiB / "); putu(mem); puts(" MiB (");
             putu(mem ? used * 100 / (mem * 1024) : 0); puts("% used)");
             break; }
-        case 9: kv("Network", ""); if (nic_ok) { puts("e1000 "); putip(nip); } else puts("none"); break;
+        case 9: kv_c("Network", "", keyc, valc); if (nic_ok) { puts("e1000 "); putip(nip); } else puts("none"); break;
         case 10:
-            kv("Files", ata_present ? "ATA Disk, " : "RAMFS, ");
+            kv_c("Files", ata_present ? "ATA Disk, " : "RAMFS, ", keyc, valc);
             putu(ffiles); puts(" files, "); putu(fbytes / 1024); puts(" KiB used");
             if (ata_present) puts(" (persistent)");
             break;
-        case 11: for (int c = 0; c < 8; c++) { color = c << 4; puts("   "); } break;
-        case 12: for (int c = 8; c < 16; c++) { color = c << 4; puts("   "); } break;
+        case 11:
+            if (cap_buf) { color = valc; for (int c = 0; c < 8; c++) { putc((char)0xDB); putc((char)0xDB); putc(' '); } }
+            else for (int c = 0; c < 8; c++) { color = c << 4; puts("   "); }
+            break;
+        case 12:
+            if (cap_buf) { color = valc; for (int c = 8; c < 16; c++) { putc((char)0xB2); putc((char)0xB2); putc(' '); } }
+            else for (int c = 8; c < 16; c++) { color = c << 4; puts("   "); }
+            break;
         }
-        color = th->base; putc('\n');
+        color = old; putc('\n');
     }
     color = old;
 }
@@ -1519,7 +1632,7 @@ static void fs_err(int e) {
     switch (e) {
         case FS_EBAD: puts("invalid name or path\n"); break;
         case FS_EEXIST: puts("already exists\n"); break;
-        case FS_EFULL: puts("no space left (64 entries max)\n"); break;
+        case FS_EFULL: puts("no space left ("); putu(FS_MAXN - 1); puts(" entries max)\n"); break;
         case FS_ENOENT: puts("no such file or directory\n"); break;
         case FS_ENOTDIR: puts("not a directory\n"); break;
         case FS_EISDIR: puts("is a directory\n"); break;
@@ -2155,10 +2268,20 @@ static void br_edit_url(void) {
         br_load(url, 1);
     } else br_dirty = 1;
 }
+static void br_homepage(char *out, int max) {
+    int fi = fs_resolve("/etc/cravgwm/cravgweb.xml");
+    if (fi >= 0 && !fsn[fi].dir && xml_get_attr((const char *)fsdata[fi], fsn[fi].size, "cravgweb", "homepage", out, max) && out[0])
+        return;
+    int k = 0; const char *def = "about:start";
+    while (def[k] && k < max - 1) { out[k] = def[k]; k++; }
+    out[k] = 0;
+}
 static void browse(const char *start) {
     u8 omui = mouse_ui; mouse_ui = 1; cursor_hide();
     br_hn = 0; br_url[0] = 0;
-    br_load(start && *start ? start : "about:start", 0);
+    char home[256];
+    br_homepage(home, sizeof home);
+    br_load((start && *start) ? start : home, 0);
     for (;;) {
         if (br_dirty) br_draw();
         int k = ui_wait();
@@ -2178,13 +2301,13 @@ static void browse(const char *start) {
         else if (k == '\n') { if (br_focus) br_open_link(br_focus); }
         else if (k == 'b' || k == '\b' || k == UI_RCLICK) br_back();
         else if (k == 'g') br_edit_url();
-        else if (k == 'h') br_load("about:start", 1);
+        else if (k == 'h') { br_homepage(home, sizeof home); br_load(home, 1); }
         else if (k == 'r') br_load(br_url, 0);
         else if (k == UI_WHEEL) br_top += ui_wheel * 3;
         else if (k == UI_CLICK) {
             if (ui_cy == 0) {
                 if (ui_cx >= 1 && ui_cx <= 6) br_back();
-                else if (ui_cx >= 8 && ui_cx <= 13) br_load("about:start", 1);
+                else if (ui_cx >= 8 && ui_cx <= 13) { br_homepage(home, sizeof home); br_load(home, 1); }
                 else if (ui_cx >= 15 && ui_cx <= 20) break;
                 else if (ui_cx >= 22) br_edit_url();
             } else {
@@ -2215,7 +2338,7 @@ static const char *fs_err_s(int e) {
     switch (e) {
         case FS_EBAD: return "invalid name or path";
         case FS_EEXIST: return "already exists";
-        case FS_EFULL: return "no space left (64 entries max)";
+        case FS_EFULL: return "no space left (127 entries max)";
         case FS_ENOENT: return "no such file or directory";
         case FS_ENOTDIR: return "not a directory";
         case FS_EISDIR: return "is a directory";
@@ -2524,7 +2647,7 @@ static void cmd_curl(char *args) {
     for (int l = 0; l < pg_lines; l++) {
         for (int x = 0; x < pg_len[l]; x++) putc((char)pg_ch[l][x]);
         putc('\n');
-        if (++shown >= H - 3 && l + 1 < pg_lines) {
+        if (!cap_buf && ++shown >= H - 3 && l + 1 < pg_lines) {
             puts("-- more: any key, Q stops --");
             char c = getc();
             cx = 0; for (int i = 0; i < 28; i++) putc('\b'); 
@@ -2541,8 +2664,17 @@ static void cmd_theme(char *args) {
         puts("\nusage: theme NAME | theme next   (F2 in the commander opens a picker)\n");
         return;
     }
-    if (streq(a, "next")) { theme_apply((theme_index() + 1) % NTHEMES); return; }
-    for (int i = 0; i < NTHEMES; i++) if (streq(a, themes[i].name)) { theme_apply(i); return; }
+    if (streq(a, "next")) {
+        int ni = (theme_index() + 1) % NTHEMES;
+        theme_apply(ni);
+        puts("Theme: "); puts(themes[ni].name); putc('\n');
+        return;
+    }
+    for (int i = 0; i < NTHEMES; i++) if (streq(a, themes[i].name)) {
+        theme_apply(i);
+        puts("Theme: "); puts(themes[i].name); putc('\n');
+        return;
+    }
     puts("unknown theme (try: theme)\n");
 }
 
@@ -2586,7 +2718,7 @@ static void cmd_gui(void) {
 
             /* Top Taskbar */
             fill_rect(0, 0, W, 1, th->title);
-            put_clip(1, 0, "[CravgOS 0.9.0 Desktop]", 24, th->sel);
+            put_clip(1, 0, "[CravgOS 0.9.2 Desktop]", 24, th->sel);
             put_clip(27, 0, "1:Files  2:Web  3:Theme  4:Exit", 35, th->title);
             put_clip(W - 9, 0, kbd_ru ? "[RU] " : "[EN] ", 5, th->mark);
             put_clip(W - 4, 0, "[X]", 3, th->mark);
@@ -2600,7 +2732,7 @@ static void cmd_gui(void) {
             /* Main Active Window */
             if (active_win) {
                 fill_rect(win_x + 2, win_y + 1, win_w, win_h, 0x08);
-                dlg_frame(win_x, win_y, win_w, win_h, "CravgOS Desktop Manager v0.9.0");
+                dlg_frame(win_x, win_y, win_w, win_h, "CravgOS Desktop Manager v0.9.2");
                 put_str_at(win_x + win_w - 4, win_y, "[X]", th->dlg);
 
                 put_clip(win_x + 3, win_y + 2, "Architecture: x86_64 Long Mode (BIOS / UEFI / GRUB)", win_w - 6, th->dlg);
@@ -2896,7 +3028,7 @@ static void setup_wizard(void) {
     clear();
     int bx = 6, by = 2, bw = 68, bh = 20;
     draw_box(bx, by, bw, bh, th->frame, 1);
-    put_str_at(bx + 18, by + 1, "CRAVGOS 0.9.0 FIRST-RUN SETUP", th->head);
+    put_str_at(bx + 18, by + 1, "CRAVGOS 0.9.2 FIRST-RUN SETUP", th->head);
     put_str_at(bx + 4, by + 3, "Welcome! Let's customize your user profile and theme.", th->base);
 
     /* Step 1: Username */
@@ -2933,7 +3065,7 @@ static void setup_wizard(void) {
         int tidx = tbuf[0] - '1';
         theme_apply(tidx);
         draw_box(bx, by, bw, bh, th->frame, 1);
-        put_str_at(bx + 18, by + 1, "CRAVGOS 0.9.0 FIRST-RUN SETUP", th->head);
+        put_str_at(bx + 18, by + 1, "CRAVGOS 0.9.2 FIRST-RUN SETUP", th->head);
     }
 
     /* Step 3: Network */
@@ -2975,24 +3107,26 @@ static const struct cinfo cmdtab[] = {
  {"netmgr", "", "netmgr [status|scan|connect|dhcp|test|diag]", "Network Manager: interactive TUI or CLI to configure network, Wi-Fi SSID/password and DHCP."},
  {"wifi", "wlan", "wifi [scan|connect SSID [PASS]|disconnect|status]", "Wireless network manager: scan networks, connect with SSID and password, show link status."},
  {"help", "man", "help [COMMAND]", "Show every command, or the usage and an example for one command. Example: help ping"},
- {"clear", "", "clear", "Clear the screen."},
+ {"clear", "cls", "clear", "Clear the screen."},
  {"echo", "", "echo TEXT [> FILE | >> FILE]", "Print text, or write (>) / append (>>) it to a file. Example: echo hello > a.txt"},
  {"color", "", "color N", "Set the shell text color 1-15 (the theme command is nicer). Example: color 10"},
- {"theme", "", "theme [NAME | next]", "Show or change the color theme: dark (default), norton, retro, amber, light. F2 in fm opens a picker."},
+ {"theme", "", "theme [NAME | next]", "Show or change the color theme (dark, norton, retro, amber, light, tokyo, colorblind, solarized) or 'next'."},
  {"time", "", "time", "Show the time of day (UTC, from the hardware clock)."},
  {"date", "", "date", "Show the date as DD.MM.YYYY."},
  {"uptime", "", "uptime", "Show how long Cravgos has been running."},
- {"fastfetch", "fetch neofetch", "fastfetch", "System summary: OS, CPU, RAM used/total, network, files and a color palette."},
+ {"fastfetch", "fetch neofetch", "fastfetch", "System summary: OS, CPU, RAM used/total, network, files and a color palette (config: /etc/cravgwm/fetch.xml)."},
+ {"whoami", "", "whoami", "Show current user and hostname."},
+ {"exit", "quit", "exit", "Exit terminal or show shutdown instructions."},
  {"lang", "", "lang [ru|en]", "Switch the keyboard layout (Russian JCUKEN / English). Hotkeys: Alt+Shift, Ctrl+Shift or F12. Cyrillic is shown with a built-in font; web pages in UTF-8, windows-1251 and KOI8-R are converted."},
  {"free", "mem", "free", "Memory report: total RAM, kernel image, static buffers, RAMFS usage."},
  {"ver", "about", "ver", "Show the Cravgos version."},
  {"reboot", "", "reboot", "Restart the computer."},
  {"halt", "", "halt", "Stop the CPU. Power the VM off from the host afterwards."},
  {"crashtest", "", "crashtest", "Debug: raises a CPU exception on purpose to show the crash-catcher screen, then returns to the shell."},
- {"calc", "", "calc A+B", "Integer calculator with + - *. Example: calc 6*7"},
+ {"calc", "", "calc A+B", "Integer calculator with + - * / %. Example: calc 6*7"},
  {"cowsay", "", "cowsay [TEXT]", "A cow says your text. Example: cowsay moo"},
  {"fm", "mc files", "fm", "Two-panel file commander with mouse. F3 view, F4 edit, F5 copy, F6 move, F7 new folder, F8 delete, F9 web, F10 quit; N = new file."},
- {"ls", "", "ls [DIR]", "List files and folders. Example: ls /docs"},
+ {"ls", "dir", "ls [DIR]", "List files and folders. Example: ls /docs"},
  {"cd", "", "cd [DIR]", "Change directory (plain cd goes to /). Example: cd /docs"},
  {"pwd", "", "pwd", "Print the current directory."},
  {"mkdir", "", "mkdir NAME...", "Create one or more folders. Example: mkdir work notes"},
@@ -3010,7 +3144,7 @@ static const struct cinfo cmdtab[] = {
  {"ifconfig", "ip", "ifconfig", "Show the network card: MAC, link state, IP, mask, gateway, DNS."},
  {"dhcp", "", "dhcp", "Ask the router for IP, gateway and DNS. This also happens automatically on first network use."},
  {"ping", "", "ping HOST [N]", "Send N pings (default 4; Q aborts). HOST is an IP or a name. Example: ping 10.0.2.2"},
- {"nslookup", "host", "nslookup HOST", "Resolve a name to an IPv4 address. Example: nslookup example.com"},
+ {"nslookup", "", "nslookup HOST", "Resolve a name to an IPv4 address. Example: nslookup example.com"},
  {"arp", "", "arp", "Show the ARP cache (IP to MAC)."},
  {"netdiag", "", "netdiag", "Network self-test: gateway ARP and ping, every DNS server (rcode, time), frame counters. If the network fails, send a photo of this screen."},
  {"dns", "", "dns [IP | doh on|off]", "Show or set the DNS server. If the normal DNS fails, names are resolved over HTTPS (1.1.1.1 / 8.8.8.8); dns doh off disables that."},
@@ -3060,14 +3194,14 @@ static int lua_edit(const char *path) {                 /* встроенный 
     return 1;
 }
 /* os.exec: команда оболочки с захватом вывода; только неинтерактивные встроенные команды */
-static char lua_exec_buf[4096] XBSS;
+static char lua_exec_buf[8192] XBSS;
 static void run(char *line);
 static int lua_exec(const char *cmdline, char *buf, int max) {
-    static const char *const ok[] = { "echo", "time", "date", "uptime", "fastfetch", "free", "ver", "calc", "cowsay", "ls", "cd", "pwd", "mkdir", "touch",
-        "cat", "rm", "cp", "mv", "tree", "df", "save", "write", "append", "ifconfig", "dhcp", "ping", "nslookup", "arp", "netdiag", "dns", "lspci",
+    static const char *const ok[] = { "echo", "time", "date", "uptime", "fastfetch", "free", "ver", "whoami", "exit", "clear", "calc", "cowsay", "ls", "cd", "pwd", "mkdir", "touch",
+        "cat", "rm", "cp", "mv", "tree", "df", "save", "write", "append", "ifconfig", "dhcp", "ping", "nslookup", "arp", "netdiag", "dns", "lspci", "wifi",
         "curl", "stas", "user", "hostname", "lang", "theme", "color", "help", "beep", "gfxinfo", 0 };
-    char line[160], tmp[160]; int n = 0;
-    while (cmdline[n] && n < 159) { line[n] = cmdline[n]; tmp[n] = cmdline[n]; n++; }
+    char line[256], tmp[256]; int n = 0;
+    while (cmdline[n] && n < 255) { line[n] = cmdline[n]; tmp[n] = cmdline[n]; n++; }
     line[n] = tmp[n] = 0;
     char *a = tmp, *w = tok(&a);
     if (!w) return 0;
@@ -3080,13 +3214,96 @@ static int lua_exec(const char *cmdline, char *buf, int max) {
     if (streq(c->name, "stas") && sub && streq(sub, "run")) return -1;
     if (streq(c->name, "fastfetch") && sub && streq(sub, "-a")) return -1;
     if (max > 1 && cap_buf == 0) {
-        cap_buf = buf; cap_n = 0; cap_max = max;
+        cap_buf = buf; cap_n = 0; cap_max = max - 1;
         int ocx = cx, ocy = cy; u8 oc = color;
         run(line);
-        int got = cap_n; cap_buf = 0; cx = ocx; cy = ocy; color = oc;
+        int got = cap_n;
+        if (got >= 0 && got < max) buf[got] = 0;
+        cap_buf = 0; cap_n = 0; cap_max = 0;
+        cx = ocx; cy = ocy; color = oc;
         return got;
     }
     return -1;
+}
+/* web.* API для Lua (cravgweb) */
+static char web_cur_url[256];
+static int (*web_abort_cb)(void);
+static u32 web_attr_rgb(u8 at, int is_img) {
+    if (is_img) {
+        static const u32 vga16[16] = {
+            0x181b24u, 0x2a5caau, 0x33aa55u, 0x33aaaau, 0xcc4444u, 0xaa44aau, 0xcc8833u, 0xe0e6f0u,
+            0x7a849eu, 0x6699ffu, 0x55dd88u, 0x66b3ffu, 0xff6666u, 0xff66ffu, 0xffd166u, 0xffffffu
+        };
+        return vga16[at & 15];
+    }
+    switch (at) {
+        case PA_HEAD1:  return 0xFFD166u;
+        case PA_HEAD2:  return 0xFFFFFFu;
+        case PA_LINK:   return 0x66B3FFu;
+        case PA_BULLET: return 0x55DD88u;
+        case PA_DIM:    return 0x7A849Eu;
+        default:        return 0xE0E6F0u;
+    }
+}
+static void web_scpy(char *dst, int max, const char *src) {
+    int k = 0;
+    while (src[k] && k < max - 1) { dst[k] = src[k]; k++; }
+    dst[k] = 0;
+}
+static int web_c_open(const char *url, char *furl, int fumax, char *title, int tmax, int *nlines, int *nlinks, char *err, int emax) {
+    char u[256];
+    if (!url || !*url) br_homepage(u, sizeof u);
+    else if (!ci_prefix(url, "http://") && !ci_prefix(url, "https://") && !ci_prefix(url, "file://") && !ci_prefix(url, "about:")) {
+        int m = 0; u[0] = 0;
+        h_apnd(u, &m, sizeof u, "http://");
+        h_apnd(u, &m, sizeof u, url);
+    } else web_scpy(u, sizeof u, url);
+    web_scpy(furl, fumax, u);
+    web_scpy(web_cur_url, sizeof web_cur_url, u);
+    title[0] = 0; err[0] = 0; *nlines = 0; *nlinks = 0;
+    if (streq(u, "about:start")) {
+        html_render(br_start, sizeof br_start - 1, 0);
+        web_scpy(title, tmax, pg_title[0] ? pg_title : "Cravgos Web");
+        *nlines = pg_lines; *nlinks = lk_count;
+        return 1;
+    }
+    if (ci_prefix(u, "file://")) {
+        int idx = fs_resolve(u + 7);
+        if (idx < 0 || fsn[idx].dir) {
+            web_scpy(err, emax, idx >= 0 ? "Path is a directory" : "No such file");
+            return 0;
+        }
+        int ish = ends_ci(fsn[idx].name, ".html") || ends_ci(fsn[idx].name, ".htm");
+        html_charset = html_detect_charset((const char *)fsdata[idx], fsn[idx].size, 0, CS_866);
+        html_render((const char *)fsdata[idx], fsn[idx].size, !ish);
+        web_scpy(title, tmax, pg_title[0] ? pg_title : fsn[idx].name);
+        *nlines = pg_lines; *nlinks = lk_count;
+        return 1;
+    }
+    if (!nic_ok) {
+        web_scpy(err, emax, "No supported network card (Intel e1000)");
+        return 0;
+    }
+    if (!net_conf_done) net_autoconf(0);
+    http_buf = http_data; http_max = sizeof http_data - 1;
+    http_abort = web_abort_cb;
+    br_res.url[0] = 0;
+    int r = http_get_follow(u, &br_res);
+    http_abort = 0;
+    if (br_res.url[0]) { web_scpy(furl, fumax, br_res.url); web_scpy(web_cur_url, sizeof web_cur_url, br_res.url); }
+    if (r < 0) { web_scpy(err, emax, http_err_str(r)); return 0; }
+    if (br_res.html < 0) { web_scpy(err, emax, "Binary content (not displayable)"); return 0; }
+    html_charset = html_detect_charset((const char *)http_data + br_res.body_off, br_res.body_len, br_res.ctype, CS_1251);
+    html_render((const char *)http_data + br_res.body_off, br_res.body_len, br_res.html == 0);
+    web_scpy(title, tmax, pg_title[0] ? pg_title : furl);
+    *nlines = pg_lines; *nlinks = lk_count;
+    return 1;
+}
+static int web_c_link(int id, char *out, int max) {
+    if (id < 1 || id > lk_count) return 0;
+    if (url_resolve(web_cur_url, lk_url[id], out, max) == 0) return 1;
+    web_scpy(out, max, lk_url[id]);
+    return out[0] != 0;
 }
 static int lua_run_tty(const char *cmdline);
 static u8 *lua_vm_save_ptr(int depth) {
@@ -3104,6 +3321,7 @@ static u8 *lua_vm_save_ptr(int depth) {
 #include "gfx.h"
 #define LUA_HEAP_ATTR XBSS
 #define LUA_EXT
+#define LUA_WEB
 #define LUA_CLIP
 #define LUA_RUN_TTY lua_run_tty
 #define LUA_VM_SAVE_PTR lua_vm_save_ptr
@@ -3130,8 +3348,8 @@ static void cmd_lua(char *args) {
 }
 #include "stas.h"
 static int lua_run_tty(const char *cmdline) {
-    char line[160], tmp[160]; int n = 0;
-    while (cmdline[n] && n < 159) { line[n] = cmdline[n]; tmp[n] = cmdline[n]; n++; }
+    char line[256], tmp[256]; int n = 0;
+    while (cmdline[n] && n < 255) { line[n] = cmdline[n]; tmp[n] = cmdline[n]; n++; }
     line[n] = tmp[n] = 0;
     char *a = tmp, *w = tok(&a);
     if (!w) return 0;
@@ -3203,9 +3421,9 @@ static void help(char *args) {
         return;
     }
     bx_top(78);
-    bx_row("CRAVGOS 0.9.0 (x86_64) - ALL COMMANDS", "", 78);
+    bx_row("CRAVGOS 0.9.2 (x86_64) - ALL COMMANDS", "", 78);
     bx_mid(78);
-    bx_row("SYSTEM   ", "help clear echo color theme lang time date uptime ver", 78);
+    bx_row("SYSTEM   ", "help clear echo color theme lang time date uptime ver whoami exit", 78);
     bx_row("         ", "fastfetch free save reboot halt crashtest user hostname setup", 78);
     bx_mid(78);
     bx_row("FILES    ", "fm (two-panel commander) ls cd pwd mkdir touch cat rm cp mv", 78);
@@ -3246,7 +3464,7 @@ static void cmd_free(void) {
 }
 static void welcome(void) {
     bx_top(62);
-    bx_row("Cravgos 0.9.0 (x86_64)", "  -  operating system for x86_64", 62);
+    bx_row("Cravgos 0.9.2 (x86_64)", "  -  operating system for x86_64", 62);
     bx_mid(62);
     bx_row("fm   ", "file commander (mouse, F-keys)    theme  change colors", 62);
     bx_row("web  ", "browser: http + https, clickable links", 62);
@@ -3268,7 +3486,7 @@ static void boot_splash(void) {
     color = th->base; clear(); cursor_hide();
     draw_box(bx, by, bw, bh, th->frame, 1);
     for (int i = 0; i < 6; i++) put_str_at(bx + 5, by + 2 + i, logo[i], th->head);
-    put_str_at(bx + 5, by + 9, "Cravgos 0.9.0 (x86_64)  -  64-bit OS", th->base);
+    put_str_at(bx + 5, by + 9, "Cravgos 0.9.2 (x86_64)  -  64-bit OS", th->base);
     for (int i = 0; i < 5; i++) {
         put_str_at(bx + 5, by + 11 + i, "[    ]", th->frame);
         delay_ms(110);
@@ -3297,18 +3515,20 @@ static void run(char *line) {
     { int k = 0; while (cmd[k] && k < 31) { last_cmd[k] = cmd[k]; k++; } last_cmd[k] = 0; }
 
     if (streq(cmd, "help") || streq(cmd, "man")) help(args);
-    else if (streq(cmd, "clear")) clear();
+    else if (streq(cmd, "clear") || streq(cmd, "cls")) clear();
     else if (streq(cmd, "echo")) cmd_echo(args);
     else if (streq(cmd, "time")) show_time();
     else if (streq(cmd, "date")) show_date();
     else if (streq(cmd, "uptime")) { u32 u = uptime_s(); puts("up "); putu(u / 60); puts(" min "); putu(u % 60); puts(" s\n"); }
     else if (streq(cmd, "fastfetch") || streq(cmd, "fetch") || streq(cmd, "neofetch")) fetch();
-    else if (streq(cmd, "about") || streq(cmd, "ver")) puts("Cravgos 0.9.0 (x86_64) - 64-bit OS (long mode, UEFI/BIOS/GRUB, mouse, themes, GUI, http+https)\n");
+    else if (streq(cmd, "about") || streq(cmd, "ver")) puts("Cravgos 0.9.2 (x86_64) - 64-bit OS (long mode, UEFI/BIOS/GRUB, mouse, themes, GUI, http+https)\n");
+    else if (streq(cmd, "whoami")) { puts(cur_user); putc('@'); puts(cur_host); putc('\n'); }
+    else if (streq(cmd, "exit") || streq(cmd, "quit")) puts("Use 'reboot' or 'halt' to leave Cravgos.\n");
     else if (streq(cmd, "user") || streq(cmd, "username")) cmd_user(args);
     else if (streq(cmd, "hostname") || streq(cmd, "host")) cmd_hostname(args);
     else if (streq(cmd, "setup") || streq(cmd, "wizard")) cmd_setup(args);
     /* файлы */
-    else if (streq(cmd, "ls")) cmd_ls(args);
+    else if (streq(cmd, "ls") || streq(cmd, "dir")) cmd_ls(args);
     else if (streq(cmd, "pwd")) { char p[256]; fs_path(fs_cwd, p); puts(p); putc('\n'); }
     else if (streq(cmd, "cd")) {
         char *a = tok(&args); int d = fs_resolve(a ? a : "/");
@@ -3347,7 +3567,8 @@ static void run(char *line) {
         if (!ata_present) {
             puts("save: no persistent ATA disk detected (RAMFS only)\n");
         } else if (disk_save() == 0) {
-            puts("Files, theme, and layout saved to ATA hard disk (260 sectors).\n");
+            u32 secs = 1u + DISK_FSN_SECS + (u32)(sizeof fsdata / 512);
+            puts("Files, theme, and layout saved to ATA hard disk ("); putu(secs); puts(" sectors).\n");
         } else {
             puts("save: error writing to ATA hard disk\n");
         }
@@ -3369,7 +3590,7 @@ static void run(char *line) {
     else if (streq(cmd, "ifconfig") || streq(cmd, "ip")) cmd_ifconfig();
     else if (streq(cmd, "dhcp")) cmd_dhcp();
     else if (streq(cmd, "ping")) cmd_ping(args);
-    else if (streq(cmd, "nslookup") || streq(cmd, "host")) cmd_nslookup(args);
+    else if (streq(cmd, "nslookup")) cmd_nslookup(args);
     else if (streq(cmd, "arp")) cmd_arp();
     else if (streq(cmd, "dns")) cmd_dns(args);
     else if (streq(cmd, "netdiag")) cmd_netdiag();
@@ -3397,17 +3618,33 @@ static void run(char *line) {
     else if (streq(cmd, "reboot")) reboot();
     else if (streq(cmd, "halt")) { puts("System halted.\n"); for (;;) __asm__ volatile("cli; hlt"); }
     else if (streq(cmd, "color")) {
-        const char *p = args; int n = atoi_(&p);
-        color = (n & 15); if (!color) color = 7;
-        clear();
+        char *a = tok(&args);
+        if (!a) { puts("usage: color 1-15\n"); return; }
+        const char *p = a; int n = atoi_(&p);
+        if (p == a || *p || n < 1 || n > 15) { puts("usage: color 1-15\n"); return; }
+        color = (u8)n;
+        if (!cap_buf) clear();
+        else { puts("Color set to "); putu((u32)color); putc('\n'); }
     }
     else if (streq(cmd, "calc")) {
-        const char *p = args;
-        int a = atoi_(&p); char op = *p++; int b = atoi_(&p), r;
-        if (op == '+') r = a + b; else if (op == '-') r = a - b;
-        else if (op == '*') r = a * b; else { puts("usage: calc A+B\n"); return; }
+        const char *p = args; int na = 0, nb = 0;
+        while (*p == ' ') p++;
+        if (*p == '-') { na = 1; p++; }
+        const char *p0 = p; int a = atoi_(&p); if (na) a = -a;
+        int got_a = (p != p0);
+        while (*p == ' ') p++;
+        char op = *p ? *p++ : 0;
+        while (*p == ' ') p++;
+        if (*p == '-') { nb = 1; p++; }
+        const char *p1 = p; int b = atoi_(&p); if (nb) b = -b;
+        int got_b = (p != p1);
+        if (!got_a || !got_b || (op != '+' && op != '-' && op != '*' && op != '/' && op != '%')) {
+            puts("usage: calc A+B  (ops: + - * / %)\n"); return;
+        }
+        if ((op == '/' || op == '%') && b == 0) { puts("calc: division by zero\n"); return; }
+        int r = (op == '+') ? a + b : (op == '-') ? a - b : (op == '*') ? a * b : (op == '/') ? a / b : a % b;
         if (r < 0) { putc('-'); r = -r; }
-        putu(r); putc('\n');
+        putu((u32)r); putc('\n');
     }
     else if (streq(cmd, "lang")) {
         char *a = tok(&args);
@@ -3437,8 +3674,9 @@ static void fs_boot(void) {
     fs_create("/etc/cravgwm/tpl", 1);
     write_text("/etc/cravgwm/exec-allow", "/apps/cravgterm\n", 0);
     write_text("/home/notes.txt",
-        "Welcome to CravgOS 0.9.0!\n"
-        "- Open files with cravgedit, draw BMP images with cravgpaint, browse with cravgfm.\n"
+        "Welcome to CravgOS 0.9.2!\n"
+        "- Open files with cravgedit, draw BMP images with cravgpaint, browse with cravgfm or cravgweb.\n"
+        "- Configure apps and themes via cravgconf or /etc/cravgwm/*.xml.\n"
         "- Shortcuts: Ctrl+A (Select All), Ctrl+C (Copy), Ctrl+X (Cut), Ctrl+V (Paste).\n"
         "- Try terminal commands: help, fastfetch, web, luaide, fm, edit, paint, conf.\n", 0);
     write_text("/readme.txt",
@@ -3489,6 +3727,7 @@ void exception_handler(struct exc_frame *f) {
     if (++depth > 2) for (;;) __asm__ volatile("hlt");
     u64 vec = f->vec, err = f->err, rip = f->rip, cs_ = f->cs_;
     mouse_ui = 0; ms_shown = 0; http_abort = 0; tcp_state = TCP_CLOSED; tls_up = 0; ext = 0; shift = 0; mpi = 0;
+    cap_buf = 0; cap_n = 0; cap_max = 0;
     int x = 4, y = 5, w = 72, h = 14;
     fill_rect(x, y, w, h, 0x4F);
     draw_box(x, y, w, h, 0x4F, 1);
@@ -3558,12 +3797,14 @@ void kmain(void) {
     ensure_dir("/etc/cravgwm");
     ensure_dir("/etc/cravgwm/tpl");
     need_save |= write_if_missing("/home/notes.txt",
-        "Welcome to CravgOS 0.9.0!\n"
-        "- Open files with cravgedit, draw BMP images with cravgpaint, browse with cravgfm.\n"
+        "Welcome to CravgOS 0.9.2!\n"
+        "- Open files with cravgedit, draw BMP images with cravgpaint, browse with cravgfm or cravgweb.\n"
+        "- Configure apps and themes via cravgconf or /etc/cravgwm/*.xml.\n"
         "- Shortcuts: Ctrl+A (Select All), Ctrl+C (Copy), Ctrl+X (Cut), Ctrl+V (Paste).\n"
         "- Try terminal commands: help, fastfetch, web, luaide, fm, edit, paint, conf.\n");
     need_save |= write_if_missing("/etc/cravgwm/exec-allow", "/apps/cravgterm\n");
     need_save |= write_if_missing("/etc/cravgwm/rc.xml",
+        "<!-- Cravgos WM main configuration (desktops, autostart, menu, theme) -->\n"
         "<cravgwm>\n"
         "  <desktops number=\"4\">\n"
         "    <name>web</name><name>code</name><name>files</name><name>misc</name>\n"
@@ -3572,13 +3813,16 @@ void kmain(void) {
         "  <menu file=\"/etc/cravgwm/menu.xml\"/>\n"
         "</cravgwm>\n");
     need_save |= write_if_missing("/etc/cravgwm/menu.xml",
+        "<!-- Cravgos Desktop Right-Click Menu -->\n"
         "<openbox_menu>\n"
         "  <menu id=\"root-menu\" label=\"Cravgos\">\n"
         "    <item label=\"Terminal\"><action name=\"Execute\"><command>cravgterm</command></action></item>\n"
+        "    <item label=\"Web\"><action name=\"Execute\"><command>cravgweb</command></action></item>\n"
         "    <item label=\"Files\"><action name=\"Execute\"><command>cravgfm</command></action></item>\n"
         "    <item label=\"Editor\"><action name=\"Execute\"><command>cravgedit</command></action></item>\n"
         "    <item label=\"Paint\"><action name=\"Execute\"><command>cravgpaint</command></action></item>\n"
         "    <item label=\"Launcher\"><action name=\"Execute\"><command>cravgrun</command></action></item>\n"
+        "    <item label=\"Settings\"><action name=\"Execute\"><command>cravgconf</command></action></item>\n"
         "    <separator/>\n"
         "    <item label=\"Terminal Config\"><action name=\"Execute\"><command>cravgedit /etc/cravgwm/cravgterm.xml</command></action></item>\n"
         "    <menu id=\"tpl-menu\" label=\"RC Templates\"/>\n"
@@ -3588,20 +3832,25 @@ void kmain(void) {
         "  </menu>\n"
         "</openbox_menu>\n");
     need_save |= write_if_missing("/etc/cravgwm/cravgbg.xml",
+        "<!-- Cravgos Wallpaper (mode: gradient | solid | pattern | image | tile) -->\n"
         "<cravgbg mode=\"gradient\" from=\"#0b1d3a\" to=\"#3a6ea5\" direction=\"vertical\"/>\n");
     need_save |= write_if_missing("/etc/cravgwm/cravgbar.xml",
+        "<!-- Cravgos Panel (position: bottom | top, launchers, desktops, taskbar, clock) -->\n"
         "<cravgbar position=\"bottom\" height=\"28\" bg=\"#1e1e2e\" fg=\"#dddddd\" highlight=\"#2a5caa\">\n"
         "  <items>\n"
         "    <launcher label=\"Term\" command=\"cravgterm\"/>\n"
+        "    <launcher label=\"Web\" command=\"cravgweb\"/>\n"
         "    <launcher label=\"Files\" command=\"cravgfm\"/>\n"
         "    <launcher label=\"Edit\" command=\"cravgedit\"/>\n"
         "    <launcher label=\"Paint\" command=\"cravgpaint\"/>\n"
+        "    <launcher label=\"Conf\" command=\"cravgconf\"/>\n"
         "    <desktops/>\n"
         "    <taskbar/>\n"
         "    <clock format=\"%H:%M\"/>\n"
         "  </items>\n"
         "</cravgbar>\n");
     need_save |= write_if_missing("/etc/cravgwm/cravgterm.xml",
+        "<!-- Cravgos Terminal (size, colors, scale, prompt, scrollback, aliases) -->\n"
         "<cravgterm width=\"640\" height=\"400\" fg=\"#d0d8e0\" bg=\"#10141c\" scale=\"1\" prompt=\"$ \" scrollback=\"200\">\n"
         "  <alias name=\"ll\" value=\"ls\"/>\n"
         "  <alias name=\"cls\" value=\"clear\"/>\n"
@@ -3610,6 +3859,7 @@ void kmain(void) {
         "  <alias name=\"paint\" value=\"cravgpaint\"/>\n"
         "</cravgterm>\n");
     need_save |= write_if_missing("/etc/cravgwm/cravgfm.xml",
+        "<!-- Cravgos File Manager (start folder, file associations, bookmarks) -->\n"
         "<cravgfm width=\"560\" height=\"360\" start=\"/home\" preview=\"200\">\n"
         "  <assoc ext=\"txt\" command=\"cravgedit %f\"/>\n"
         "  <assoc ext=\"md\" command=\"cravgedit %f\"/>\n"
@@ -3623,6 +3873,40 @@ void kmain(void) {
         "  <bookmark path=\"/etc/cravgwm\"/>\n"
         "  <bookmark path=\"/docs\"/>\n"
         "</cravgfm>\n");
+    need_save |= write_if_missing("/etc/cravgwm/fetch.xml",
+        "<!-- Cravgos fastfetch (logo: cravgos|mini|box|none, VGA colors 1..15, show sections) -->\n"
+        "<fetch logo=\"cravgos\" logocolor=\"11\" keycolor=\"14\" titlecolor=\"10\" valcolor=\"7\" osname=\"Cravgos 0.9.2 x86_64\" show=\"os,kernel,uptime,shell,display,cpu,memory,network,files,palette\"/>\n");
+    need_save |= write_if_missing("/etc/cravgwm/cravgweb.xml",
+        "<!-- Cravgos Web Browser (homepage, hex colors, scale, bookmarks) -->\n"
+        "<cravgweb homepage=\"about:start\" bg=\"#181b24\" fg=\"#e0e6f0\" link=\"#66b3ff\" head=\"#ffd166\" barbg=\"#232836\" accent=\"#2a5caa\" scale=\"1\">\n"
+        "  <bookmark name=\"Example\" url=\"http://example.com\"/>\n"
+        "  <bookmark name=\"Docs\" url=\"file:///docs/commands.txt\"/>\n"
+        "</cravgweb>\n");
+    need_save |= write_if_missing("/etc/cravgwm/cravgcomp.xml",
+        "<!-- Cravgos Compositor (shadow, fade, window opacity, rounded corners) -->\n"
+        "<cravgcomp>\n"
+        "  <shadow enabled=\"no\" radius=\"12\" opacity=\"110\" x=\"0\" y=\"4\" color=\"#000000\"/>\n"
+        "  <fade enabled=\"yes\" in=\"120\" out=\"80\"/>\n"
+        "  <opacity active=\"100\" inactive=\"95\"/>\n"
+        "  <corners radius=\"0\"/>\n"
+        "</cravgcomp>\n");
+    need_save |= write_if_missing("/etc/cravgwm/cravgrun.xml",
+        "<!-- Cravgos Launcher (modes: drun,window,run, entries and /apps scan) -->\n"
+        "<cravgrun width=\"520\" lines=\"8\" modes=\"drun,window,run\" bg=\"#1e1e2e\" fg=\"#dddddd\" selbg=\"#2a5caa\" selfg=\"#ffffff\" border=\"#2a5caa\">\n"
+        "  <entry name=\"Terminal\" command=\"cravgterm\"/>\n"
+        "  <entry name=\"Web Browser\" command=\"cravgweb\"/>\n"
+        "  <entry name=\"Files\" command=\"cravgfm\"/>\n"
+        "  <entry name=\"Editor\" command=\"cravgedit\"/>\n"
+        "  <entry name=\"Paint\" command=\"cravgpaint\"/>\n"
+        "  <entry name=\"Settings\" command=\"cravgconf\"/>\n"
+        "  <scan dir=\"/apps\" prefix=\"cravg\"/>\n"
+        "</cravgrun>\n");
+    need_save |= write_if_missing("/etc/cravgwm/cravgedit.xml",
+        "<!-- Cravgos Text Editor (colors, line numbers, tab width, window size) -->\n"
+        "<cravgedit width=\"620\" height=\"420\" bg=\"#161622\" fg=\"#dddddd\" selbg=\"#2a5caa\" gutter=\"#1e1e2e\" bar=\"#242438\" dim=\"#7a849e\" linenum=\"yes\" tabsize=\"4\"/>\n");
+    need_save |= write_if_missing("/etc/cravgwm/cravgpaint.xml",
+        "<!-- Cravgos Paint (default save directory, background, accent color) -->\n"
+        "<cravgpaint dir=\"/home\" bg=\"#1a1a28\" accent=\"#2a5caa\"/>\n");
     need_save |= write_if_missing("/etc/cravgwm/tpl/default.xml",
         "<cravgwm>\n"
         "  <desktops number=\"4\"><name>web</name><name>code</name><name>files</name><name>misc</name></desktops>\n"

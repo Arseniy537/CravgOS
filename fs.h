@@ -37,25 +37,31 @@ static int fs_find(int dir, const char *name, int len) {
     return -1;
 }
 static int fs_resolve(const char *p) {
+    if (!p || !*p) return -1;
     int cur = (*p == '/') ? 0 : fs_cwd;
     for (;;) {
         while (*p == '/') p++;
         if (!*p) return cur;
+        if (!fsn[cur].dir) return -1;
         const char *s = p;
         while (*p && *p != '/') p++;
         int n = p - s;
-        if (n == 1 && s[0] == '.') continue;
+        if (n == 1 && s[0] == '.') {
+            if (*p == '/' && !fsn[cur].dir) return -1;
+            continue;
+        }
         if (n == 2 && s[0] == '.' && s[1] == '.') { cur = fsn[cur].parent; continue; }
-        if (!fsn[cur].dir) return -1;
         int c = fs_find(cur, s, n);
         if (c < 0) return -1;
         cur = c;
+        if (*p == '/' && !fsn[cur].dir) return -1;
     }
 }
 static int fs_is_anc(int a, int b) {      /* a - предок b или сам b */
     for (;;) { if (b == a) return 1; if (b == 0) return 0; b = fsn[b].parent; }
 }
 static int fs_split(const char *path, int *par, char *name) {
+    if (!path) return FS_EBAD;
     int n = 0, ls = -1;
     while (path[n]) n++;
     if (n == 0 || n >= 64) return FS_EBAD;
@@ -99,7 +105,9 @@ static int fs_create(const char *path, int isdir) {
     return fs_newnode(par, nm, isdir);
 }
 static int fs_write(int idx, const char *data, int len, int append) {
+    if (idx <= 0 || idx >= FS_MAXN || !fsn[idx].used) return FS_ENOENT;
     if (fsn[idx].dir) return FS_EISDIR;
+    if (len < 0) return FS_EBAD;
     int start = append ? fsn[idx].size : 0, n = len;
     if (start + n > FS_FSZ) n = FS_FSZ - start;
     for (int i = 0; i < n; i++) fsdata[idx][start + i] = (u8)data[i];
@@ -138,6 +146,7 @@ static int fs_move(const char *src, const char *dst) {
     fsn[s].name[k] = 0;
     return 0;
 }
+static void fs_rm_rec(int idx);
 static int fs_copy_tree(int s, int par, const char *name, int depth) {
     if (depth > 12) return FS_EBAD;
     if (fs_find(par, name, slen_(name)) >= 0) return FS_EEXIST;
@@ -151,7 +160,7 @@ static int fs_copy_tree(int s, int par, const char *name, int depth) {
     for (int i = 1; i < FS_MAXN; i++)
         if (fsn[i].used && fsn[i].parent == s && i != n) {
             int r = fs_copy_tree(i, n, fsn[i].name, depth + 1);
-            if (r < 0) return r;
+            if (r < 0) { fs_rm_rec(n); return r; }
         }
     return n;
 }
@@ -191,6 +200,7 @@ static int fs_before(int a, int b) {
     return fs_cmp(fsn[a].name, fsn[b].name) < 0;
 }
 static int fs_list(int dir, int *out) {            /* папки сверху, затем по имени */
+    if (dir < 0 || dir >= FS_MAXN || !fsn[dir].used || !fsn[dir].dir) return 0;
     int n = 0;
     for (int i = 1; i < FS_MAXN; i++) if (fsn[i].used && fsn[i].parent == dir) out[n++] = i;
     for (int i = 1; i < n; i++) {

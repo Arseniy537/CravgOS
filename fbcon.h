@@ -96,10 +96,19 @@ static void cmd_wm(char *args) {
         int f = fs_create("/etc/cravgwm/exec-allow", 0);
         if (f >= 0) fs_write(f, "/apps/cravgterm\n", 16, 0);
     }
-    if (fs_resolve("/apps/cravgwm") < 0 || fs_resolve("/apps/cravgedit") < 0 || fs_resolve("/apps/cravgpaint") < 0) {
+    if (fs_resolve("/apps/cravgwm") < 0) {
         puts("Installing cravgwm and companion packages...\n");
         stas_update();
         stas_install("cravgwm");
+    } else if (fs_resolve("/apps/cravgedit") < 0 || fs_resolve("/apps/cravgpaint") < 0 ||
+               fs_resolve("/apps/cravgweb") < 0 || fs_resolve("/apps/cravgconf") < 0 || fs_resolve("/apps/ct-tty") < 0) {
+        static const char *const pkgs[] = {
+            "cravgwm", "cravgbar", "cravgbg", "cravgrun", "cravgterm",
+            "cravgfm", "cravgedit", "cravgpaint", "cravgweb", "cravgconf", "cwm-doc"
+        };
+        puts("Upgrading WM packages to 0.9.2...\n");
+        stas_update();
+        for (unsigned i = 0; i < sizeof pkgs / sizeof pkgs[0]; i++) stas_install(pkgs[i]);
     }
     if (!stas_try_app("cravgwm")) puts("cravgwm is not installed: stas update, then stas install cravgwm\n");
     fbc_force = 1;                                     /* вернувшись из WM, перерисовать консоль */

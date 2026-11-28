@@ -74,7 +74,7 @@ static int http_parse_url(const char *u, int *https, char *host, int hmax, int *
     else if (ci_prefix(u, "https://")) { *https = 1; u += 8; }
     int h = 0;
     while (*u && *u != '/' && *u != ':' && *u != '?' && *u != '#') {
-        if (h + 1 >= hmax) return -1;
+        if (*u == ' ' || *u == '\r' || *u == '\n' || *u == '\t' || h + 1 >= hmax) return -1;
         host[h++] = *u++;
     }
     host[h] = 0;
@@ -90,7 +90,7 @@ static int http_parse_url(const char *u, int *https, char *host, int hmax, int *
     int k = 0;
     if (*u != '/') path[k++] = '/';
     while (*u && *u != '#') {
-        if (k + 1 >= pmax) return -1;
+        if (*u == '\r' || *u == '\n' || k + 1 >= pmax) return -1;
         path[k++] = (*u == ' ') ? '+' : *u;
         u++;
     }
@@ -205,6 +205,7 @@ static int http_hdr(const u8 *b, int hdr_end, const char *name, char *out, int m
             while (p < e && (b[p] == ' ' || b[p] == '\t')) p++;
             int k = 0;
             while (p < e && b[p] != '\r' && k < max - 1) out[k++] = b[p++];
+            while (k > 0 && (out[k - 1] == ' ' || out[k - 1] == '\t')) k--;
             out[k] = 0;
             return 1;
         }
@@ -219,13 +220,15 @@ static int http_dechunk(u8 *b, int off, int len) {
         while (src < end) {
             char c = h_lc(b[src]); int v;
             if (c >= '0' && c <= '9') v = c - '0'; else if (c >= 'a' && c <= 'f') v = c - 'a' + 10; else break;
-            sz = sz * 16 + v; digits++; src++;
+            if (digits < 8) sz = sz * 16 + v;
+            digits++; src++;
         }
         while (src < end && b[src] != '\n') src++;
+        if (src >= end) break;
         src++;
         if (!digits || sz == 0) break;
-        int n = (int)sz;
-        if (n > end - src) n = end - src;
+        u32 avail = (u32)(end - src);
+        int n = (sz > avail) ? (int)avail : (int)sz;
         for (int i = 0; i < n; i++) b[dst++] = b[src + i];
         src += n;
         if (src < end && b[src] == '\r') src++;
@@ -281,6 +284,11 @@ static int http_fetch_inner(const char *url, struct hres *r) {
     int https, port;
     http_aborted = 0;
     r->status = 0; r->html = 0; r->body_off = r->body_len = r->truncated = 0; r->loc[0] = r->ctype[0] = 0;
+#ifdef HTTP_TLS
+    tls_err = TLSE_NONE; tls_alert = 0; tls_closed = 0; tls_up = 0;
+    tls_plen = 0; tls_poverflow = 0; tls_rlen = 0; tls_rpos = 0;
+#endif
+    if (!http_buf || http_max <= 0) return HE_URL;
     if (http_parse_url(url, &https, host, sizeof host, &port, path, sizeof path) < 0) return HE_URL;
     if (https && !http_raw) return HE_HTTPS;
 #ifndef HTTP_TLS
@@ -288,7 +296,7 @@ static int http_fetch_inner(const char *url, struct hres *r) {
 #endif
     u32 ip;
     if ((host[0] == '1' && host[1] == '2' && host[2] == '7' && host[3] == '.') ||
-        (host[0] == 'l' && host[1] == 'o' && host[2] == 'c' && host[3] == 'a' && host[4] == 'l')) {
+        (ci_prefix(host, "localhost") && (host[9] == 0 || host[9] == '.'))) {
         ip = (ngw && ((nip >> 8) == 0x0A0002u)) ? ngw : 0x7F000001u;
     } else if (!net_parse_ip(host, &ip)) {
         ip = http_resolve(host);
@@ -316,7 +324,7 @@ static int http_fetch_inner(const char *url, struct hres *r) {
         ps[pi] = 0;
         h_apnd(req, &n, sizeof req, ps);
     }
-    h_apnd(req, &n, sizeof req, "\r\nUser-Agent: Mozilla/5.0 (compatible; Cravgos/0.9.0; x86_64)\r\nAccept: ");
+    h_apnd(req, &n, sizeof req, "\r\nUser-Agent: Mozilla/5.0 (compatible; Cravgos/0.9.2; x86_64)\r\nAccept: ");
     h_apnd(req, &n, sizeof req, http_accept);
     h_apnd(req, &n, sizeof req, "\r\nConnection: close\r\n\r\n");
 #ifdef HTTP_TLS
@@ -325,11 +333,20 @@ static int http_fetch_inner(const char *url, struct hres *r) {
 #endif
     if (tcp_send((const u8 *)req, n) < 0) { tcp_close(); return (http_abort && http_abort()) ? HE_ABORT : HE_SEND; }
     u32 t_start = ms_now(), t_last = t_start;
-    int last_len = 0, hdr_end = -1, clen = -1, scan = 0, rl = 0;
+    int last_len = 0, hdr_end = -1, clen = -1, is_chunked = 0, scan = 0, rl = 0;
     for (;;) {
         net_poll();
 #ifdef HTTP_TLS
-        if (https) { tls_rlen = tcp_blen; tls_process(); }
+        if (https) {
+            tls_rlen = tcp_blen;
+            tls_process();
+            if (tls_rpos > 0) {
+                int rem = tcp_blen - tls_rpos;
+                if (rem < 0) rem = 0;
+                for (int i = 0; i < rem; i++) tcp_buf[i] = tcp_buf[tls_rpos + i];
+                tcp_blen = rem; tls_rpos = 0; tls_rlen = rem;
+            }
+        }
 #endif
         rl = https ? http_tls_len() : tcp_blen;
         if (rl != last_len) { last_len = rl; t_last = ms_now(); }
@@ -341,15 +358,20 @@ static int http_fetch_inner(const char *url, struct hres *r) {
                 char v[24];
                 if (http_hdr(http_buf, hdr_end, "content-length:", v, sizeof v)) {
                     clen = 0;
-                    for (int i = 0; v[i] >= '0' && v[i] <= '9'; i++) clen = clen * 10 + (v[i] - '0');
+                    for (int i = 0; v[i] >= '0' && v[i] <= '9'; i++) {
+                        if (clen < 100000000) clen = clen * 10 + (v[i] - '0');
+                    }
                 }
+                if (http_hdr(http_buf, hdr_end, "transfer-encoding:", v, sizeof v) && ci_prefix(v, "chunked"))
+                    is_chunked = 1;
             }
         }
         if (tcp_fin || tcp_rst || tcp_state == TCP_CLOSED || tcp_overflow || (https && http_tls_done())) break;
         if (hdr_end >= 0 && clen >= 0 && rl - hdr_end >= clen) break;
-        if (hdr_end >= 0 && clen < 0 && rl > hdr_end + 4) {
+        if (hdr_end >= 0 && is_chunked && clen < 0 && rl >= hdr_end + 5) {
             const u8 *b = http_buf + hdr_end;
             int bl = rl - hdr_end;
+            if (bl == 5 && b[0] == '0' && b[1] == '\r' && b[2] == '\n' && b[3] == '\r' && b[4] == '\n') break;
             if (bl >= 5 && b[bl - 5] == '\r' && b[bl - 4] == '\n' && b[bl - 3] == '0' && b[bl - 2] == '\r' && b[bl - 1] == '\n') break;
             if (bl >= 7 && b[bl - 7] == '\r' && b[bl - 6] == '\n' && b[bl - 5] == '0' && b[bl - 4] == '\r' && b[bl - 3] == '\n' && b[bl - 2] == '\r' && b[bl - 1] == '\n') break;
         }
@@ -361,7 +383,12 @@ static int http_fetch_inner(const char *url, struct hres *r) {
     int total = https ? http_tls_len() : tcp_blen;
     r->truncated = tcp_overflow || (https && http_tls_over());
     if (hdr_end < 0) hdr_end = http_find_hdr_end(http_buf, total, 0);
-    if (hdr_end < 0 || total < 12) return HE_NORESP;
+    if (hdr_end < 0 || total < 12) {
+#ifdef HTTP_TLS
+        if (https && tls_err != TLSE_NONE) return HE_TLS;
+#endif
+        return HE_NORESP;
+    }
     int st = 0, i = 0;
     while (i < total && http_buf[i] != ' ') i++;
     i++;
@@ -395,8 +422,13 @@ static int http_fetch(const char *url, struct hres *r) {
 static int http_get_follow(const char *url, struct hres *r) {
     char cur[256];
     int k = 0;
-    while (url[k] && k < 255) { cur[k] = url[k]; k++; }
-    cur[k] = 0;
+    if (!url || !url[0]) return HE_URL;
+    if (!ci_prefix(url, "http://") && !ci_prefix(url, "https://")) {
+        for (int i = 0; url[i]; i++) if (url[i] == ':' && url[i + 1] == '/' && url[i + 2] == '/') return HE_URL;
+        h_apnd(cur, &k, sizeof cur, "http://");
+    }
+    if (k + h_len(url) >= (int)sizeof cur) return HE_URL;
+    h_apnd(cur, &k, sizeof cur, url);
     for (int hop = 0; hop < 6; hop++) {
         int e = http_fetch(cur, r);
         for (k = 0; cur[k]; k++) r->url[k] = cur[k];
@@ -405,6 +437,9 @@ static int http_get_follow(const char *url, struct hres *r) {
         if (r->status >= 300 && r->status < 400 && r->loc[0]) {
             char nx[256];
             if (url_resolve(cur, r->loc, nx, sizeof nx) < 0) return HE_URL;
+            int same = 1;
+            for (k = 0; cur[k] || nx[k]; k++) if (cur[k] != nx[k]) { same = 0; break; }
+            if (same) return HE_LOOP;
             for (k = 0; nx[k]; k++) cur[k] = nx[k];
             cur[k] = 0;
             continue;

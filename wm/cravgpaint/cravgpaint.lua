@@ -1,14 +1,27 @@
 --lua
 --needs cravgwm
--- cravgpaint - simple 16-color indexed BMP Paint program. Config: none
+-- cravgpaint - simple 16-color indexed BMP Paint program. Config: /etc/cravgwm/cravgpaint.xml
 local M = {}
 function M.new(W, args)
   local U, UI = W.u, W.ui
   local CW, CH, SC = 128, 80, 4
   local CX0, CY0, TH, PH, BH = 14, 52, 24, 24, 22
   local c = {title = "cravgpaint", class = "cravgpaint", w = CX0 * 2 + CW * SC, h = CY0 + CH * SC + BH + 8,
-    bg = 0x1a1a28, bar = 0x242438, fg = 0xdddddd, sel = 0x2a5caa,
+    bg = 0x1a1a28, bar = 0x242438, fg = 0xdddddd, sel = 0x2a5caa, savedir = "/home",
     tool = "pen", col = 0, bsz = 1, path = "", mod = false, msg = "ready"}
+  function c:reload()
+    local root = UI.config("cravgpaint")
+    local a = (root and root.a) or {}
+    self.bg = U.color(a.bg, 0x1a1a28)
+    self.bar = U.color(a.bar, 0x242438)
+    self.fg = U.color(a.fg, 0xdddddd)
+    self.sel = U.color(a.accent or a.selbg or a.sel, 0x2a5caa)
+    local sd = U.trim(a.dir or a.savedir or a.path or "/home")
+    while #sd > 1 and sd:sub(-1) == "/" do sd = sd:sub(1, -2) end
+    self.savedir = sd ~= "" and sd or "/home"
+  end
+  c:reload()
+  local function def_path() return (c.savedir == "/" and "" or c.savedir) .. "/art1.bmp" end
   c.img = gfx.surface(CW, CH)
   local function stitle()
     c.title = (c.mod and "* " or "") .. (c.path ~= "" and c.path or "art1.bmp") .. " - cravgpaint"
@@ -20,8 +33,8 @@ function M.new(W, args)
   local BTNS = {
     {"1x", function() c.bsz = 1 end, 1}, {"2x", function() c.bsz = 2 end, 2}, {"3x", function() c.bsz = 3 end, 3},
     {"Clr", function() P.clr(1) c.mod = true stitle() c.msg = "cleared" end},
-    {"Open", function() c.prompt = {kind = "open", label = "Open: ", inp = UI.input(c.path ~= "" and c.path or "/home/art1.bmp")} end},
-    {"Save", function() if c.path == "" then c.prompt = {kind = "save", label = "Save: ", inp = UI.input("/home/art1.bmp")} else P.save_bmp(c.path) end end},
+    {"Open", function() c.prompt = {kind = "open", label = "Open: ", inp = UI.input(c.path ~= "" and c.path or def_path())} end},
+    {"Save", function() if c.path == "" then c.prompt = {kind = "save", label = "Save: ", inp = UI.input(def_path())} else P.save_bmp(c.path) end end},
     {"Wall", P.set_wall}
   }
   P.clr(1)
