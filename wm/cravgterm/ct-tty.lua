@@ -51,7 +51,12 @@ function T.run(W, c, path, is_lua)
   local now = os.ms()
   if now - lt >= 10 then
    local dt = now - lt lt = now
-   for _, w in ipairs(W.wins) do if w.c.tick and W.visible(w) and w.c:tick(dt) then w.cdirty = true end end
+   for _, w in ipairs(W.wins) do
+    if w.c.tick and W.visible(w) then
+     local tok, chg = pcall(w.c.tick, w.c, dt)
+     if tok then if chg then w.cdirty = true end else W.log("tick: " .. tostring(chg)) end
+    end
+   end
    if W.comp then W.comp.tick(dt) end
    if #W.logs > 0 and now - W.logs[1][2] > 15000 then table.remove(W.logs, 1) W.damage(0, 0, W.sw, 90) end
   end

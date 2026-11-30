@@ -1,16 +1,17 @@
 bench aef6d32dc1ad8bf1a1c902ac8baf446b1ef31690f2da238826d547f7db584ec3 402 CPU performance benchmark in stas
 calendar cd685a444ec30d76754549ccd01b4d499cc0b03785d8714e74f902eb4f1db1d1 2041 month calendar: arrows move, t today, g go to, q quit
-cravgbar 2942983124702d98f804d8e166745811b6dcf00fe5cb50df90df2ce5c369da99 5290 panel in the style of tint2: launchers, desktops, taskbar, clock. Config: /etc/cravgwm/cravgbar.xml
+cravgbar 3fccb4522a9c3a7919c04bcdd31bfe444e7cda7dc6c782abe67645f1008eb409 5363 panel in the style of tint2: launchers, desktops, taskbar, clock. Config: /etc/cravgwm/cravgbar.xml
 cravgbg b1fe930a0381c7b60f7d394eb2beca8d1c5363f7bbccd5cf0af862f8f98ce5ef 4894 wallpaper in the style of feh: solid, gradient, pattern, BMP image, live switching. Config: /etc/cravgwm/cravgbg.xml
 cravgconf 9c3dadb739e13b4a01005648b2174cfd23abfe559f68a02145e66f8d639d5747 7918 settings center for Cravgos configs, themes, wallpaper and fetch. Config: none
 cravgedit 2a6e3e9e2974904c0bdb7babd57440310d6e3942606ff534063b73ca87804777 13700 multi-line GUI text viewer and editor with clipboard. Config: /etc/cravgwm/cravgedit.xml
 cravgfm 2b1adde7036e7372df5766d767f37590dcfd7a9c3022eb3acbd46df6234234e8 8198 file manager: browse, edit, create, wallpaper. Config: /etc/cravgwm/cravgfm.xml
 cravgpaint a16afe644676dc39681386b23bc5d7ee0f9a49d3613f709c8b68d1253a52a29c 11522 simple 16-color indexed BMP Paint program. Config: /etc/cravgwm/cravgpaint.xml
-cravgrun 97af349a1a91ea756efc21528c19145c1da2a29a43376879f4131f01c289d8e0 3901 launcher in the style of rofi: drun, window, run modes. Config: /etc/cravgwm/cravgrun.xml
-cravgterm 7f235046b52520ca115edb0883b42011a9dc3dcc6436e930eee288aa2d3ded71 28627 terminal window: shell commands, interactive TTY apps, GUI launchers, clipboard. Config: cravgterm.xml
-cravgweb 12449bc4c413554ba7e23885dab2ea32f8874c45252560e7d68431f167a0f65a 13993 GUI web browser (HTTP/HTTPS, local files, bookmarks). Config: /etc/cravgwm/cravgweb.xml
-cravgwm b76fd1684ff7827ab95e6da1b903f2bf9ad5e8acf0a0e6f3338ff6377cd79bb0 66278 floating window manager in the style of Openbox (configuration: /etc/cravgwm/*.xml)
-cwm-doc 36dc273d3042b5f4004ae484eafa178b559074807f4f174589c944dced546263 4390 reference for cravgwm config, apps, templates and clipboard (run in text console: cwm-doc)
+cravgrun a9a66862d703fae4dcb8a41ab8964827756548dfdc939cff588d4309e67dd879 3895 launcher in the style of rofi: drun, window, run modes. Config: /etc/cravgwm/cravgrun.xml
+cravgtask 1c0dc5467e4a5a3aa91051972e9a6608b465953c4a7a15fe7b17bdbc2e1b7b61 16997 Task Manager, Performance & Freeze/Spike Tracer. Config: none
+cravgterm 5a0556d000d376bbfe54dad1dd5248194e00ce0f280322ef59cff0fbc26573e3 29937 terminal window: shell commands, interactive TTY apps, GUI launchers, clipboard. Config: cravgterm.xml
+cravgweb a5529e2e2bef6949c9835687f847913bcf2c56c186b4cfffa2587a486549029c 18090 GUI web browser (HTTP/HTTPS, local files, bookmarks). Config: /etc/cravgwm/cravgweb.xml
+cravgwm c8ee7673312d2f145e862133811aef94faa87e2e0f5a468560410f7d0fb246aa 71537 floating window manager in the style of Openbox (configuration: /etc/cravgwm/*.xml)
+cwm-doc 1325ba406b41c5d168813ac729888401ba4dd1a426e7f68523e69adbd74c0331 5840 reference for cravgwm config, apps, templates and telemetry (run in text console: cwm-doc)
 dice b13b8850fb694b72cca438ccae1ec3d6193c780c1e40fa52edb988d41874a746 846 Roll the dice against the computer!
 fact a719ae5713ec3166dd71a0818b8676d1da21502372f570b8a749159928c7713e 288 Calculate factorial n!
 guess e3e3986fbf35f0230b2f4754d5b5bac3dbd044e1deda37eb190598e5785ae60b 384 Guess the number (1-100)

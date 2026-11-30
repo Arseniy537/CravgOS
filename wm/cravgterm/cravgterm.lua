@@ -48,8 +48,15 @@ function M.new(W, args)
  end
  local BTNS = {{"Copy", copy_buf}, {"Paste", paste_clip}, {"Conf", function() if fs.exists("/apps/cravgedit") then W.run("cravgedit /etc/cravgwm/cravgterm.xml") end end}}
  c:print("cravgterm: type help")
- function c:resize(w, h) self.w, self.h = w, h end
- function c:close() if self.tty then self.tty.aborted = true end if self.tty_surf then gfx.free(self.tty_surf) self.tty_surf = nil end end
+ function c:resize(w, h)
+  self.w, self.h = w, h
+  if self.mode and mods["ct-games"] and mods["ct-games"].resize then mods["ct-games"].resize(self, w, h) end
+ end
+ function c:close()
+  if self.tty then self.tty.aborted = true end
+  if self.tty_surf then gfx.free(self.tty_surf) self.tty_surf = nil end
+  if self.mdata or self.mode then self.mode, self.mdata = nil, nil collectgarbage() end
+ end
  function c:draw(s, w, h)
   if self.tty then self.tty.draw(s, w, h) return end
   if self.mode and mods["ct-games"] and mods["ct-games"].draw(self, w, h) then return end

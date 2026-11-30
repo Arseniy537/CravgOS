@@ -1,0 +1,457 @@
+--stas-bundle
+@@ cravgtask 6453
+--lua
+--needs cravgwm
+--members ctk-tabs ctk-ui
+-- cravgtask - Task Manager, Performance & Freeze/Spike Tracer. Config: none
+local M = {single = true}
+
+function M.new(W, args)
+  local U = W.u
+  local UI = dofile("/apps/ctk-ui")
+  local fhist, lhist = {}, {}
+  for i = 1, 50 do fhist[i], lhist[i] = 0, 0 end
+
+  local c = {
+    title = "Task Manager - cravgtask", class = "cravgtask",
+    w = math.min(640, W.sw - 24), h = math.min(440, W.sh - 44), minw = 480, minh = 300,
+    bg = 0x161922, bar = 0x202534, card = 0x1c202d, bd = 0x2f374d,
+    fg = 0xe0e6f0, dim = 0x7a849e, acc = 0x2a5caa,
+    ok = 0x38c172, warn = 0xffd166, bad = 0xff5555, cyan = 0x66ccff,
+    tab = "over", fhist = fhist, lhist = lhist, fidx = 0,
+    perf = {}, evs = {}, last_sample = 0,
+    stop = 0, ssel = 1, wtop = 0, wsel = 1,
+    msg = "1-3:Tab  G:GC  D:Dump AI Log  C:Clear", hits = {}
+  }
+
+  local function set_tab(t)
+    local a = U.trim(t or ""):lower()
+    if a == "spikes" or a == "freezes" then c.tab = "spikes"
+    elseif a == "windows" or a == "wins" or a == "tasks" then c.tab = "wins"
+    elseif a == "over" or a == "overview" then c.tab = "over" end
+  end
+  set_tab(args)
+
+  local function sample()
+    c.perf = os.perf and os.perf() or {}
+    c.evs = os.perf_events and os.perf_events() or {}
+    c.fidx = (c.fidx % 50) + 1
+    fhist[c.fidx] = c.perf.frame_ms or 0
+    lhist[c.fidx] = c.perf.lua_used or 0
+    c.last_sample = os.ms()
+  end
+
+  local function do_gc()
+    local b = os.perf and (os.perf().lua_used or 0) or 0
+    collectgarbage()
+    sample()
+    local a = c.perf.lua_used or 0
+    c.msg = string.format("GC: %d -> %d KiB (freed %d KiB)", b, a, math.max(0, b - a))
+  end
+
+  local function do_dump()
+    if os.perf_dump then
+      os.perf_dump(true)
+      c.msg = "dumped /home/perf.log + COM1 serial"
+    elseif fs and fs.write then
+      local p = c.perf
+      local s = string.format("PERF ms=%d fps=%d lua=%d/%dK gfx=%d/%dK\n",
+        os.ms(), p.fps or 0, p.lua_used or 0, p.lua_max or 2560, p.gfx_used or 0, p.gfx_total or 0)
+      fs.write("/home/perf.log", s)
+      c.msg = "wrote /home/perf.log"
+    end
+  end
+
+  local function do_clear()
+    if os.perf_clear then os.perf_clear() elseif os.perf_reset then os.perf_reset() end
+    for i = 1, 50 do fhist[i], lhist[i] = 0, 0 end
+    c.stop, c.ssel = 0, 1
+    sample()
+    c.msg = "cleared spike log & peak counters"
+  end
+
+  local function focus_sel()
+    local w = W.wins[c.wsel]
+    if not w then return end
+    if w.kind == "desktop" or w.kind == "dock" then
+      c.msg = "cannot focus " .. w.kind
+      return
+    end
+    if w.icon then W.restore(w) else W.raise(w) W.focus_win(w) end
+    c.msg = "focused #" .. (w.id or 0) .. " " .. (w.title or "")
+  end
+
+  local function kill_sel()
+    local w = W.wins[c.wsel]
+    if not w then return end
+    if w.kind then
+      c.msg = "protected " .. w.kind .. " window"
+      return
+    end
+    local wid, wt = w.id or 0, w.title or "?"
+    W.close(w)
+    c.wsel = U.clamp(c.wsel, 1, math.max(1, #W.wins))
+    c.msg = "closed #" .. wid .. " " .. wt
+  end
+
+  c.act = {
+    sample = sample, gc = do_gc, dump = do_dump, clear = do_clear,
+    focus = focus_sel, kill = kill_sel
+  }
+
+  sample()
+
+  function c:apply(a)
+    set_tab(a)
+    sample()
+    if self.win then
+      if self.win.icon then W.restore(self.win) else W.raise(self.win) W.focus_win(self.win) end
+    end
+    self.cdirty = true
+  end
+
+  function c:resize(w, h)
+    self.w, self.h = w, h
+    self.stop = math.max(0, math.min(self.stop, math.max(0, #self.evs - 1)))
+    self.wtop = math.max(0, math.min(self.wtop, math.max(0, #W.wins - 1)))
+  end
+
+  function c:tick(dt)
+    local now = os.ms()
+    if now - self.last_sample >= 250 then
+      sample()
+      return true
+    end
+    return false
+  end
+
+  function c:draw(s, w, h)
+    UI.draw(self, W, w, h)
+  end
+
+  function c:key(k, m, ev)
+    if k == 49 then self.tab = "over" return true
+    elseif k == 50 then self.tab = "spikes" sample() return true
+    elseif k == 51 then self.tab = "wins" return true
+    elseif k == 9 then
+      self.tab = self.tab == "over" and "spikes" or (self.tab == "spikes" and "wins" or "over")
+      if self.tab == "spikes" then sample() end
+      return true
+    elseif k == 103 or k == 71 then do_gc() return true
+    elseif k == 100 or k == 68 then do_dump() return true
+    elseif k == 99 or k == 67 then do_clear() return true
+    end
+    if self.tab == "spikes" then
+      local n = #self.evs
+      local rows = UI.srows(self.h)
+      if k == term.UP then self.ssel = math.max(1, self.ssel - 1)
+      elseif k == term.DOWN then self.ssel = math.min(math.max(1, n), self.ssel + 1)
+      elseif k == term.PGUP then self.ssel = math.max(1, self.ssel - rows)
+      elseif k == term.PGDN then self.ssel = math.min(math.max(1, n), self.ssel + rows)
+      else return false end
+      if self.ssel <= self.stop then self.stop = math.max(0, self.ssel - 1)
+      elseif self.ssel > self.stop + rows then self.stop = math.max(0, self.ssel - rows) end
+      return true
+    elseif self.tab == "wins" then
+      local n = #W.wins
+      local rows = UI.wrows(self.h)
+      if k == term.UP then self.wsel = math.max(1, self.wsel - 1)
+      elseif k == term.DOWN then self.wsel = math.min(math.max(1, n), self.wsel + 1)
+      elseif k == term.PGUP then self.wsel = math.max(1, self.wsel - rows)
+      elseif k == term.PGDN then self.wsel = math.min(math.max(1, n), self.wsel + rows)
+      elseif k == 10 then focus_sel() return true
+      elseif k == term.DEL then kill_sel() return true
+      else return false end
+      if self.wsel <= self.wtop then self.wtop = math.max(0, self.wsel - 1)
+      elseif self.wsel > self.wtop + rows then self.wtop = math.max(0, self.wsel - rows) end
+      return true
+    end
+    return false
+  end
+
+  function c:mouse(ev)
+    if ev.t == "wheel" then
+      local d = ev.wheel > 0 and -2 or 2
+      if self.tab == "spikes" then
+        self.stop = U.clamp(self.stop + d, 0, math.max(0, #self.evs - UI.srows(self.h)))
+        return true
+      elseif self.tab == "wins" then
+        self.wtop = U.clamp(self.wtop + d, 0, math.max(0, #W.wins - UI.wrows(self.h)))
+        return true
+      end
+      return false
+    end
+    if ev.t ~= "down" or ev.btn ~= 1 then return false end
+    for i = 1, self.nhits or 0 do
+      local h = self.hits[i]
+      if U.inside(ev.x, ev.y, h[1], h[2], h[3], h[4]) then h[5]() return true end
+    end
+    return false
+  end
+
+  return c
+end
+
+return M
+
+@@ ctk-tabs 3684
+--lua
+-- ctk-tabs - Spikes and Windows views for cravgtask
+local T = {}
+local BH, RH, SB = 22, 20, 10
+
+function T.spikes(c, W, w, h, H)
+  local U, evs = W.u, c.evs or {}
+  local n = #evs
+  gfx.fill(0, 30, w, 22, c.card)
+  gfx.text(8, 33, "Time    Dur    Tag             dLua   dGFX   Detail", c.dim)
+  local rows = H.srows(h)
+  c.stop = U.clamp(c.stop, 0, math.max(0, n - rows))
+  local dw = math.max(40, w - SB - 386)
+  if n == 0 then
+    gfx.text(16, 70, "No freezes or memory spikes recorded yet.", c.dim)
+  else
+    c.ssel = U.clamp(c.ssel, 1, n)
+    for r = 1, rows do
+      local disp = c.stop + r
+      if disp > n then break end
+      local e = evs[n - disp + 1]
+      local y = 54 + (r - 1) * RH
+      if disp == c.ssel then gfx.fill(2, y, w - SB - 4, RH - 1, 0x262e42) end
+      local dur = e.dur or 0
+      local col = dur >= 40 and c.bad or (dur >= 20 and c.warn or c.cyan)
+      gfx.text(8, y + 2, H.fmt_sec(e.t or 0) .. "s", c.dim)
+      gfx.text(72, y + 2, string.format("%4dms", dur), col)
+      gfx.text(128, y + 2, U.fit(e.tag or "-", 120), c.fg)
+      gfx.text(256, y + 2, string.format("%6s", H.fmt_sk(e.dlua or 0)), (e.dlua or 0) >= 128 and c.warn or c.dim)
+      gfx.text(312, y + 2, string.format("%6s", H.fmt_sk(e.dgfx or 0)), (e.dgfx or 0) >= 512 and c.warn or c.dim)
+      gfx.text(372, y + 2, U.fit(e.detail or "", dw), c.fg)
+      H.add_hit(c, 0, y, w - SB, RH, function() c.ssel = disp end)
+    end
+  end
+  local eh = h - 54 - BH - 22
+  gfx.fill(w - SB, 54, SB, eh, c.bar)
+  if n > rows then
+    local sh = math.max(14, eh * rows // n)
+    local sy = 54 + (eh - sh) * c.stop // math.max(1, n - rows)
+    gfx.fill(w - SB + 2, sy, SB - 4, sh, c.acc)
+  end
+  local sel_ev = n > 0 and evs[n - c.ssel + 1]
+  gfx.fill(0, h - BH - 20, w, 20, c.card)
+  gfx.text(8, h - BH - 18, U.fit(sel_ev and ("Detail: " .. (sel_ev.detail or "")) or "Detail: -", w - 16), c.cyan)
+end
+
+function T.wins(c, W, w, h, H)
+  local U, wins = W.u, W.wins or {}
+  local n = #wins
+  gfx.fill(0, 28, w, 28, c.card)
+  local x = H.btn(c, 8, 32, 64, 20, "Focus", c.acc, c.act.focus)
+  H.btn(c, x, 32, 56, 20, "Kill", 0x8a2b2b, c.act.kill)
+  local cnt_s = "Windows: " .. n
+  gfx.text(w - #cnt_s * 8 - 12, 34, cnt_s, c.dim)
+
+  gfx.fill(0, 56, w, 20, 0x181c28)
+  gfx.text(8, 58, "ID    App         Desk  Size       State   Title", c.dim)
+  local rows = H.wrows(h)
+  c.wtop = U.clamp(c.wtop, 0, math.max(0, n - rows))
+  local tw = math.max(40, w - SB - 356)
+  c.wsel = U.clamp(c.wsel, 1, math.max(1, n))
+  for r = 1, rows do
+    local idx = c.wtop + r
+    local win = wins[idx]
+    if not win then break end
+    local y = 78 + (r - 1) * RH
+    if idx == c.wsel then gfx.fill(2, y, w - SB - 4, RH - 1, 0x262e42) end
+    local st = win.kind or (win.icon and "icon" or (W.focus == win and "focus" or "vis"))
+    local scol = st == "focus" and c.ok or (st == "icon" and c.warn or (win.kind and c.dim or c.fg))
+    local app = (win.c and win.c.app) or win.class or "?"
+    local dk = win.desk == 0 and "all" or tostring(win.desk or 1)
+    gfx.text(8, y + 2, string.format("#%-3d", win.id or 0), c.cyan)
+    gfx.text(56, y + 2, U.fit(app, 88), c.fg)
+    gfx.text(152, y + 2, dk, c.dim)
+    gfx.text(200, y + 2, string.format("%dx%d", win.cw or 0, win.ch or 0), c.dim)
+    gfx.text(288, y + 2, U.fit(st, 56), scol)
+    gfx.text(352, y + 2, U.fit(win.title or "?", tw), c.fg)
+    H.add_hit(c, 0, y, w - SB, RH, function() c.wsel = idx end)
+  end
+  local eh = h - 78 - BH
+  gfx.fill(w - SB, 78, SB, eh, c.bar)
+  if n > rows then
+    local sh = math.max(14, eh * rows // n)
+    local sy = 78 + (eh - sh) * c.wtop // math.max(1, n - rows)
+    gfx.fill(w - SB + 2, sy, SB - 4, sh, c.acc)
+  end
+end
+
+return T
+
+@@ ctk-ui 6793
+--lua
+-- ctk-ui - UI renderer for cravgtask (header, Overview, delegates Spikes & Windows to ctk-tabs)
+local D = {}
+local TABS = dofile("/apps/ctk-tabs")
+local TH, BH, RH = 28, 22, 20
+
+function D.srows(h) return math.max(1, (h - 54 - BH - 22) // RH) end
+function D.wrows(h) return math.max(1, (h - 78 - BH) // RH) end
+
+local function add_hit(c, x, y, w, h, fn)
+  local n = (c.nhits or 0) + 1
+  c.nhits = n
+  local r = c.hits[n]
+  if r then r[1], r[2], r[3], r[4], r[5] = x, y, w, h, fn
+  else c.hits[n] = {x, y, w, h, fn} end
+end
+
+local function btn(c, x, y, bw, bh, lbl, bg, fn)
+  gfx.fill(x, y, bw, bh, bg)
+  gfx.text(x + (bw - #lbl * 8) // 2, y + (bh - 16) // 2, lbl, 0xffffff)
+  add_hit(c, x, y, bw, bh, fn)
+  return x + bw + 4
+end
+
+local function bar(c, x, y, bw, bh, num, den, col)
+  gfx.fill(x, y, bw, bh, c.bd)
+  gfx.fill(x + 1, y + 1, bw - 2, bh - 2, 0x0f1219)
+  if den > 0 and num > 0 then
+    local fw = math.min(bw - 2, math.max(2, (bw - 2) * num // den))
+    gfx.fill(x + 1, y + 1, fw, bh - 2, col)
+  end
+end
+
+local function pct_col(c, num, den, base)
+  if den <= 0 then return base end
+  local p = num * 100 // den
+  if p >= 85 then return c.bad elseif p >= 65 then return c.warn end
+  return base
+end
+
+local function fmt_mib(kib)
+  return string.format("%d.%d", kib // 1024, (kib % 1024) * 10 // 1024)
+end
+
+local function fmt_sec(ms)
+  return string.format("%4d.%d", ms // 1000, (ms % 1000) // 100)
+end
+
+local function fmt_sk(v)
+  return (v > 0 and "+" or "") .. tostring(v) .. "K"
+end
+
+local function draw_over(c, W, w, h)
+  local U, p, maxy = W.u, c.perf or {}, h - BH - 4
+  local fps, fms = p.fps or 0, p.frame_ms or 0
+  local fcol = fms >= 40 and c.bad or (fms >= 20 and c.warn or c.ok)
+  gfx.text(8, 34, U.fit(string.format("FPS:%3d  Frame:%3dms (peak %3dms)  Spikes:%2d  Web:%s",
+    fps, fms, p.peak_frame_ms or fms, p.spike_count or #c.evs, tostring(p.web_state or "idle")), w - 16), fcol)
+  gfx.text(8, 52, U.fit(string.format("Poll:%2dms  Tick:%2dms  Render:%2dms  Flip:%2dms  GC:%2dms",
+    p.poll_ms or 0, p.tick_ms or 0, p.render_ms or 0, p.flip_ms or 0, p.gc_ms or 0), w - 16), c.fg)
+
+  local gx, gy, gw, gh = 8, 72, w - 16, 74
+  gfx.fill(gx, gy, gw, gh, c.bd)
+  gfx.fill(gx + 1, gy + 1, gw - 2, gh - 2, 0x0f1219)
+  local smax = 60
+  for i = 1, 50 do if (c.fhist[i] or 0) > smax then smax = c.fhist[i] end end
+  local y20 = gy + gh - 2 - (20 * (gh - 4) // smax)
+  local y40 = gy + gh - 2 - (40 * (gh - 4) // smax)
+  gfx.fill(gx + 1, y20, gw - 2, 1, 0x3b3518)
+  gfx.fill(gx + 1, y40, gw - 2, 1, 0x451c1c)
+  local cw = math.max(2, (gw - 6) // 50)
+  local bw = cw > 2 and cw - 1 or cw
+  for i = 0, 49 do
+    local idx = ((c.fidx + i) % 50) + 1
+    local v = c.fhist[idx] or 0
+    local bh = v > 0 and math.min(gh - 4, math.max(2, v * (gh - 4) // smax)) or 1
+    local col = v >= 40 and c.bad or (v >= 20 and c.warn or (v > 0 and c.ok or 0x252b3b))
+    gfx.fill(gx + 3 + i * cw, gy + gh - 2 - bh, bw, bh, col)
+  end
+  gfx.text(gx + 6, gy + 3, U.fit("50 frames (ms)  <20 ok  20-39 warn  >=40 bad  top=" .. smax .. "ms", gw - 12), c.dim)
+
+  local y = 154
+  if y + 36 > maxy then return end
+  local lu, lm = p.lua_used or 0, p.lua_max or 2560
+  gfx.text(8, y, U.fit(string.format("Lua Heap: %d / %d KiB  FreeList:%dK  GC:%d (%dms, max %dms)",
+    lu, lm, p.lua_freelist or p.lua_free or 0, p.gc_count or 0, p.gc_total_ms or 0, p.gc_max_ms or 0), w - 16), c.fg)
+  bar(c, 8, y + 18, w - 16, 12, lu, lm, pct_col(c, lu, lm, 0x4c8bf5))
+  y = y + 34
+
+  if y + 26 <= maxy then
+    gfx.fill(8, y, w - 16, 24, 0x0f1219)
+    for i = 0, 49 do
+      local idx = ((c.fidx + i) % 50) + 1
+      local v = c.lhist[idx] or 0
+      local bh = v > 0 and math.min(20, math.max(2, v * 20 // math.max(1, lm))) or 1
+      gfx.fill(10 + i * cw, y + 22 - bh, bw, bh, v > 0 and 0x4c8bf5 or 0x252b3b)
+    end
+    gfx.text(12, y + 2, "Lua KiB trend", c.dim)
+    y = y + 28
+  end
+
+  if y + 34 > maxy then return end
+  local gu, gt = p.gfx_used or 0, p.gfx_total or 0
+  gfx.text(8, y, U.fit(string.format("GFX Surf: %s / %s MiB (%d/%d KiB)  Slots: %d / %d",
+    fmt_mib(gu), fmt_mib(gt), gu, gt, p.gfx_slots or 0, p.gfx_maxs or 192), w - 16), c.fg)
+  bar(c, 8, y + 18, w - 16, 12, gu, math.max(1, gt), pct_col(c, gu, math.max(1, gt), 0x38b2ac))
+  y = y + 34
+
+  if y + 34 > maxy then return end
+  local ru, rt = p.ram_used_kib or 0, p.ram_kib or ((p.ram_total_mib or 0) * 1024)
+  gfx.text(8, y, U.fit(string.format("RAM: %d / %d KiB (%d MiB, kern %dK)  RAMFS: %d/%d files (%d B)",
+    ru, rt, p.ram_total_mib or 0, p.kernel_kib or 0, p.fs_files or 0, p.fs_max_files or 128, p.fs_bytes or 0), w - 16), c.fg)
+  bar(c, 8, y + 18, (w - 24) // 2, 12, ru, math.max(1, rt), pct_col(c, ru, math.max(1, rt), 0x805ad5))
+  bar(c, 16 + (w - 24) // 2, y + 18, (w - 24) // 2, 12, p.fs_files or 0, p.fs_max_files or 128,
+    pct_col(c, p.fs_files or 0, p.fs_max_files or 128, 0xd69e2e))
+  y = y + 34
+
+  if y + 18 <= maxy then
+    gfx.text(8, y, "Recent Freezes & Spikes:", c.cyan)
+    y = y + 18
+    local evs = c.evs or {}
+    if #evs == 0 then
+      if y + 16 <= maxy then gfx.text(14, y, "none recorded", c.dim) end
+    else
+      for i = #evs, math.max(1, #evs - 2), -1 do
+        if y + 16 > maxy then break end
+        local e = evs[i]
+        local line = string.format("%ss %4dms %-14s dL:%s dG:%s %s",
+          fmt_sec(e.t or 0), e.dur or 0, e.tag or "?", fmt_sk(e.dlua or 0), fmt_sk(e.dgfx or 0), e.detail or "")
+        gfx.text(12, y, U.fit(line, w - 20), (e.dur or 0) >= 40 and c.bad or c.warn)
+        y = y + 16
+      end
+    end
+  end
+end
+
+local H = {add_hit = add_hit, btn = btn, srows = D.srows, wrows = D.wrows, fmt_sec = fmt_sec, fmt_sk = fmt_sk}
+
+function D.draw(c, W, w, h)
+  c.nhits = 0
+  gfx.fill(0, 0, w, h, c.bg)
+  gfx.fill(0, 0, w, TH, c.bar)
+  gfx.fill(0, TH - 1, w, 1, c.bd)
+
+  local x = 6
+  x = btn(c, x, 4, 72, 20, "Overview", c.tab == "over" and c.acc or 0x32394e, function() c.tab = "over" end)
+  x = btn(c, x, 4, 56, 20, "Spikes", c.tab == "spikes" and c.acc or 0x32394e, function() c.tab = "spikes" c.act.sample() end)
+  btn(c, x, 4, 64, 20, "Windows", c.tab == "wins" and c.acc or 0x32394e, function() c.tab = "wins" end)
+
+  local rx = w - 54
+  btn(c, rx, 4, 48, 20, "Clear", 0x5c2b2b, c.act.clear)
+  rx = rx - 100
+  btn(c, rx, 4, 96, 20, "Dump AI Log", 0x2e5849, c.act.dump)
+  rx = rx - 60
+  btn(c, rx, 4, 56, 20, "GC Now", 0x3a324c, c.act.gc)
+
+  if c.tab == "over" then draw_over(c, W, w, h)
+  elseif c.tab == "spikes" then TABS.spikes(c, W, w, h, H)
+  else TABS.wins(c, W, w, h, H) end
+
+  gfx.fill(0, h - BH, w, BH, c.bar)
+  gfx.fill(0, h - BH, w, 1, c.bd)
+  local hint = c.tab == "wins" and "Enter:Focus Del:Kill" or "1-3:Tab G:GC D:Dump"
+  gfx.text(8, h - BH + 3, W.u.fit(c.msg, w - #hint * 8 - 20), c.fg)
+  gfx.text(w - #hint * 8 - 8, h - BH + 3, hint, c.dim)
+end
+
+return D
+

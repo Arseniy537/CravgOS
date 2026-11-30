@@ -17,7 +17,11 @@ return function(W)
     local name, args = cmd:sub(1, (sp or #cmd + 1) - 1), sp and U.trim(cmd:sub(sp + 1)) or ""
     if args ~= "" then
       for _, w in ipairs(W.wins) do
-        if w.c.app == name and w.c.apply then w.c:apply(args) return w end
+        if w.c.app == name and w.c.apply then
+          local ok, e = pcall(w.c.apply, w.c, args)
+          if not ok then W.log(name .. " apply: " .. tostring(e)) end
+          return w
+        end
       end
     end
     return W.spawn(name, args)
@@ -99,7 +103,10 @@ return function(W)
   function W.do_acts(list, ctx)
     for _, a in ipairs(list) do
       local f = A[a.name]
-      if f then f(ctx, a.a) else W.log("unknown action " .. a.name) end
+      if f then
+        local ok, e = pcall(f, ctx, a.a)
+        if not ok then W.log("act " .. tostring(a.name) .. ": " .. tostring(e)) end
+      else W.log("unknown action " .. a.name) end
     end
   end
 end

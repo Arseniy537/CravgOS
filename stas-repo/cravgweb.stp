@@ -1,8 +1,8 @@
 --stas-bundle
-@@ cravgweb 7703
+@@ cravgweb 5356
 --lua
 --needs cravgwm
---members cw-nav
+--members cw-draw cw-nav
 -- cravgweb - GUI web browser (HTTP/HTTPS, local files, bookmarks). Config: /etc/cravgwm/cravgweb.xml
 local M = {single = true}
 
@@ -12,7 +12,7 @@ function M.new(W, args)
     title = "cravgweb", class = "cravgweb",
     w = math.min(720, W.sw - 32), h = math.min(500, W.sh - 48), minw = 360, minh = 220,
     url = "about:start", pg_title = "Start", home = "about:start",
-    lines = {}, links = {}, hist = {}, top = 0, sc = 1,
+    lines = {}, links = {}, imgs = {}, hist = {}, top = 0, sc = 1,
     inp = UI.input("about:start"), url_focus = false, bmk_open = false,
     bmk = {}, hlink = nil, hurl = nil, msg = "ready", bhits = {}, uhit = nil
   }
@@ -20,13 +20,16 @@ function M.new(W, args)
   c.G = {TH = TH, BH = BH, SB = SB, PAD = PAD}
   local function vrows(h) return math.max(1, (h - TH - BH - 8) // (16 * c.sc)) end
   local function stitle()
-    c.title = (c.pg_title ~= "" and c.pg_title or c.url) .. " - cravgweb"
+    local p = c.loading and "Loading " or ""
+    c.title = p .. (c.pg_title ~= "" and c.pg_title or c.url) .. " - cravgweb"
     if c.win then c.win.title = c.title c.win.fdirty = true end
   end
   local N = dofile("/apps/cw-nav")(W, c, UI, vrows, stitle)
+  local D = dofile("/apps/cw-draw")(W, c, UI, N, vrows)
   function c:reload() N.reload() end
   function c:go(u, nh, rt) N.go(u, nh, rt) end
   function c:back() N.back() end
+  function c:close() if self.loading and web and web.stop then pcall(web.stop) end N.free_imgs() end
   function c:apply(a)
     a = U.trim(a or "")
     if self.win then if self.win.icon then W.restore(self.win) else W.raise(self.win) W.focus_win(self.win) end end
@@ -43,77 +46,15 @@ function M.new(W, args)
 
   function c:resize(w, h) self.w, self.h = w, h self.top = U.clamp(self.top, 0, math.max(0, #self.lines - vrows(h))) end
   function c:tick()
-    if not self.url_focus then return false end
-    local b = (os.ms() // 500) % 2
-    if b ~= self.blink then self.blink = b return true end
+    local chg = false
+    if self.loading and N.step() then chg = true end
+    if self.url_focus then
+      local b = (os.ms() // 500) % 2
+      if b ~= self.blink then self.blink, chg = b, true end
+    end
+    return chg
   end
-
-  function c:draw(s, w, h)
-    gfx.fill(0, 0, w, h, self.bg)
-    gfx.fill(0, 0, w, TH, self.barbg)
-    local bx = 4 self.bhits = {}
-    for _, b in ipairs(LBTNS) do
-      local bw = #b[1] * 8 + 10
-      gfx.fill(bx, 4, bw, 20, (b[1] == "Bmk" and self.bmk_open) and self.acc or 0x32394e)
-      gfx.text(bx + 5, 6, b[1], self.fg)
-      self.bhits[#self.bhits + 1] = {bx, bw, b[2]}
-      if b[1] == "Bmk" then self.bmk_x = bx end
-      bx = bx + bw + 4
-    end
-    local gw, gx = 30, w - 34
-    gfx.fill(gx, 4, gw, 20, self.acc)
-    gfx.text(gx + 7, 6, "Go", 0xffffff)
-    self.bhits[#self.bhits + 1] = {gx, gw, function() N.go(self.inp.t) end}
-    local ux, uw = bx, math.max(40, gx - bx - 4)
-    self.uhit = {ux, uw}
-    UI.box(ux, 4, uw, 20, 0x10131a, self.url_focus and self.acc or 0x3b4258)
-    UI.draw_input(self.inp, ux + 4, 6, uw - 8, self.fg, 1, self.acc)
-
-    local sc, lh, cw, rows = self.sc, 16 * self.sc, 8 * self.sc, vrows(h)
-    gfx.clip(0, TH, w - SB, h - TH - BH)
-    for r = 1, rows do
-      local ln = self.lines[self.top + r]
-      if ln then
-        local px, py = PAD, TH + 4 + (r - 1) * lh
-        for _, seg in ipairs(ln) do
-          local txt = seg.t or ""
-          if txt ~= "" then
-            local tw = #txt * cw
-            local hov = seg.lk and seg.lk > 0 and seg.lk == self.hlink
-            if hov then gfx.fill(px, py, tw, lh, self.acc, 110) end
-            gfx.text(px, py, txt, hov and 0xffffff or N.color(seg), sc)
-            if seg.lk and seg.lk > 0 then gfx.fill(px, py + lh - sc, tw, sc, hov and 0xffffff or self.c_lk) end
-            px = px + tw
-          end
-        end
-      end
-    end
-    gfx.clip()
-
-    local eh = h - TH - BH
-    gfx.fill(w - SB, TH, SB, eh, self.barbg)
-    if #self.lines > rows then
-      local sh = math.max(16, eh * rows // #self.lines)
-      gfx.fill(w - SB + 2, TH + (eh - sh) * self.top // math.max(1, #self.lines - rows), SB - 4, sh, self.acc)
-    end
-
-    if self.bmk_open then
-      local bw, bh = math.min(280, w - 16), math.min(#self.bmk * 22 + 8, eh - 8)
-      local bx0, by0 = U.clamp(self.bmk_x or 40, 4, w - bw - SB - 4), TH + 2
-      UI.box(bx0, by0, bw, bh, self.barbg, self.acc)
-      self.bmk_rect = {bx0, by0, bw, bh}
-      for i, bm in ipairs(self.bmk) do
-        local ry = by0 + 4 + (i - 1) * 22
-        if ry + 20 > by0 + bh then break end
-        if self.bmk_hov == i then gfx.fill(bx0 + 2, ry, bw - 4, 20, self.acc) end
-        gfx.text(bx0 + 8, ry + 2, U.fit(bm.name, bw - 16), self.fg)
-      end
-    end
-
-    gfx.fill(0, h - BH, w, BH, self.barbg)
-    local st = self.hurl or (self.pg_title .. " [" .. (self.top + 1) .. "/" .. math.max(1, #self.lines) .. "] " .. self.msg)
-    gfx.text(6, h - BH + 3, U.fit(st, w - 12), self.hurl and self.c_lk or self.fg)
-  end
+  function c:draw(s, w, h) D.draw(s, w, h, LBTNS) end
 
   function c:key(k, m, ev)
     m = m or 0
@@ -127,6 +68,7 @@ function M.new(W, args)
     if k == 27 then
       if self.bmk_open then self.bmk_open = false return true end
       if self.url_focus then self.url_focus = false return true end
+      if self.loading then N.stop() return true end
       return false
     end
     if self.url_focus then
@@ -194,17 +136,16 @@ function M.new(W, args)
 end
 return M
 
-@@ cw-nav 6242
+@@ cw-draw 6585
 --lua
--- cw-nav - navigation, config, page loader and link helpers for cravgweb
-return function(W, c, UI, vrows, stitle)
+-- cw-draw - viewport, toolbar, theme config, colors, hit-testing, and image rendering for cravgweb
+return function(W, c, UI, N, vrows)
   local U, G = W.u, c.G
-  local N = {}
+  local D = {}
   local PAL = {[0x07] = "fg", [0x08] = "dim", [0x0A] = "bul", [0x0B] = "lk", [0x0E] = "hd", [0x0F] = "bd"}
   local VMAP = {[0xCCCCCC] = "fg", [0xE0E6F0] = "fg", [0x888888] = "dim", [0x7A849E] = "dim", [0x55DD88] = "bul", [0x55FF55] = "bul", [0x66B3FF] = "lk", [0x55FFFF] = "lk", [0xFFD166] = "hd", [0xFFFF55] = "hd", [0xFFFFFF] = "bd"}
-  local function mk(t, col, lk) return {{t = t, c = col, lk = lk or 0}} end
 
-  function N.reload()
+  function D.reload()
     local root = UI.config("cravgweb")
     local a = (root and root.a) or {}
     c.home = (a.homepage and a.homepage ~= "") and a.homepage or "about:start"
@@ -222,6 +163,142 @@ return function(W, c, UI, vrows, stitle)
       c.bmk = {{name = "Start Page", url = "about:start"}, {name = "Example", url = "http://example.com"}, {name = "Commands Doc", url = "file:///docs/commands.txt"}}
     end
   end
+
+  function D.color(r)
+    if r.lk and r.lk > 0 then return c.c_lk or 0x66b3ff end
+    local k = PAL[r.c] or VMAP[r.c] or r.c
+    if k == "hd" then return c.c_hd or 0xffd166 elseif k == "bd" then return c.c_bd or 0xffffff
+    elseif k == "bul" then return c.c_bul or 0x66dd88 elseif k == "dim" then return c.c_dim or 0x7a849e
+    elseif k == "lk" then return c.c_lk or 0x66b3ff elseif type(k) == "number" and k > 15 then return k end
+    return c.fg or 0xe0e6f0
+  end
+
+  function D.img_box(im, w)
+    if not im.surf or not im.w or not im.h or im.w <= 0 or im.h <= 0 then return nil end
+    local lh = 16 * c.sc
+    local mw, mh = math.max(16, w - G.SB - G.PAD * 2), math.max(lh, (im.rows or 1) * lh)
+    local dw, dh = im.w, im.h
+    if dw > mw then dh = math.max(1, dh * mw // dw) dw = mw end
+    if dh > mh then dw = math.max(1, dw * mh // dh) dh = mh end
+    return G.PAD, G.TH + 4 + (im.line - 1 - c.top) * lh, dw, dh
+  end
+
+  function D.hit(x, y)
+    if y < G.TH or y >= c.h - G.BH or x >= c.w - G.SB then return nil end
+    for _, im in ipairs(c.imgs or {}) do
+      if im.lk and im.lk > 0 then
+        local px, py, dw, dh = D.img_box(im, c.w)
+        if px and U.inside(x, y, px, py, dw, dh) then return im.lk end
+      end
+    end
+    local ln = c.lines[c.top + (y - G.TH - 4) // (16 * c.sc) + 1]
+    if not ln then return nil end
+    local col, pos = (x - G.PAD) // (8 * c.sc), 0
+    if col < 0 then return nil end
+    for _, r in ipairs(ln) do
+      local t = r.t or ""
+      if col >= pos and col < pos + #t then return (r.lk and r.lk > 0) and r.lk or nil end
+      pos = pos + #t
+    end
+  end
+
+  function D.draw(s, w, h, LBTNS)
+    local TH, BH, SB, PAD = G.TH, G.BH, G.SB, G.PAD
+    gfx.fill(0, 0, w, h, c.bg)
+    gfx.fill(0, 0, w, TH, c.barbg)
+    local bx = 4 c.bhits = {}
+    for _, b in ipairs(LBTNS) do
+      local bw = #b[1] * 8 + 10
+      gfx.fill(bx, 4, bw, 20, (b[1] == "Bmk" and c.bmk_open) and c.acc or 0x32394e)
+      gfx.text(bx + 5, 6, b[1], c.fg)
+      c.bhits[#c.bhits + 1] = {bx, bw, b[2]}
+      if b[1] == "Bmk" then c.bmk_x = bx end
+      bx = bx + bw + 4
+    end
+    local gw, gx = 30, w - 34
+    gfx.fill(gx, 4, gw, 20, c.acc)
+    gfx.text(gx + 7, 6, "Go", 0xffffff)
+    c.bhits[#c.bhits + 1] = {gx, gw, function() N.go(c.inp.t) end}
+    local rx = gx
+    if c.loading then
+      local sw = 42 rx = gx - sw - 4
+      gfx.fill(rx, 4, sw, 20, 0x993333)
+      gfx.text(rx + 5, 6, "Stop", 0xffffff)
+      c.bhits[#c.bhits + 1] = {rx, sw, function() N.stop() end}
+    end
+    local ux, uw = bx, math.max(40, rx - bx - 4)
+    c.uhit = {ux, uw}
+    UI.box(ux, 4, uw, 20, 0x10131a, c.url_focus and c.acc or 0x3b4258)
+    UI.draw_input(c.inp, ux + 4, 6, uw - 8, c.fg, 1, c.acc)
+
+    local sc, lh, cw, rows = c.sc, 16 * c.sc, 8 * c.sc, vrows(h)
+    gfx.clip(0, TH, w - SB, h - TH - BH)
+    for r = 1, rows do
+      local ln = c.lines[c.top + r]
+      if ln then
+        local px, py = PAD, TH + 4 + (r - 1) * lh
+        for _, seg in ipairs(ln) do
+          local txt = seg.t or ""
+          if txt ~= "" then
+            local tw = #txt * cw
+            local hov = seg.lk and seg.lk > 0 and seg.lk == c.hlink
+            if hov then gfx.fill(px, py, tw, lh, c.acc, 110) end
+            gfx.text(px, py, txt, hov and 0xffffff or D.color(seg), sc)
+            if seg.lk and seg.lk > 0 then gfx.fill(px, py + lh - sc, tw, sc, hov and 0xffffff or c.c_lk) end
+            px = px + tw
+          end
+        end
+      end
+    end
+    for _, im in ipairs(c.imgs or {}) do
+      local px, py, dw, dh = D.img_box(im, w)
+      if px and py + dh > TH and py < h - BH then
+        gfx.fill(px, py, math.max(dw, w - SB - px), lh, c.bg)
+        if im.lk and im.lk > 0 then
+          if im.lk == c.hlink then gfx.fill(px - 2, py - 2, dw + 4, dh + 4, c.acc)
+          else gfx.fill(px, py + dh, dw, 1, c.c_lk) end
+        end
+        if dw == im.w and dh == im.h then gfx.blit(im.surf, px, py, 255)
+        else gfx.scale(im.surf, px, py, dw, dh, 255) end
+      end
+    end
+    gfx.clip()
+
+    local eh = h - TH - BH
+    gfx.fill(w - SB, TH, SB, eh, c.barbg)
+    if #c.lines > rows then
+      local sh = math.max(16, eh * rows // #c.lines)
+      gfx.fill(w - SB + 2, TH + (eh - sh) * c.top // math.max(1, #c.lines - rows), SB - 4, sh, c.acc)
+    end
+    if c.bmk_open then
+      local bw, bh = math.min(280, w - 16), math.min(#c.bmk * 22 + 8, eh - 8)
+      local bx0, by0 = U.clamp(c.bmk_x or 40, 4, w - bw - SB - 4), TH + 2
+      UI.box(bx0, by0, bw, bh, c.barbg, c.acc)
+      c.bmk_rect = {bx0, by0, bw, bh}
+      for i, bm in ipairs(c.bmk) do
+        local ry = by0 + 4 + (i - 1) * 22
+        if ry + 20 > by0 + bh then break end
+        if c.bmk_hov == i then gfx.fill(bx0 + 2, ry, bw - 4, 20, c.acc) end
+        gfx.text(bx0 + 8, ry + 2, U.fit(bm.name, bw - 16), c.fg)
+      end
+    end
+    gfx.fill(0, h - BH, w, BH, c.barbg)
+    local st = c.hurl or (c.pg_title .. " [" .. (c.top + 1) .. "/" .. math.max(1, #c.lines) .. "] " .. c.msg)
+    gfx.text(6, h - BH + 3, U.fit(st, w - 12), c.hurl and c.c_lk or c.fg)
+  end
+
+  N.reload, N.color, N.hit = D.reload, D.color, D.hit
+  return D
+end
+
+@@ cw-nav 6084
+--lua
+-- cw-nav - navigation, async stepped page loader, and link helpers for cravgweb
+return function(W, c, UI, vrows, stitle)
+  local U = W.u
+  local N = {}
+  local PHASE = {netconf = "Network...", dns = "DNS...", tcp = "Connecting...", tls = "TLS handshake...", http = "Downloading...", images = "Images..."}
+  local function mk(t, col, lk) return {{t = t, c = col, lk = lk or 0}} end
 
   function N.resolve(base, href)
     href = U.trim(href or "")
@@ -263,41 +340,105 @@ return function(W, c, UI, vrows, stitle)
     end
   end
 
+  function N.free_imgs()
+    if c.imgs then
+      for _, im in ipairs(c.imgs) do
+        if im.surf then pcall(gfx.free, im.surf) im.surf = nil end
+      end
+    end
+    c.imgs = {}
+  end
+
+  local function show_err(err)
+    c.want_top = nil
+    N.free_imgs()
+    c.pg_title, c.links = "Error", {}
+    c.lines = {mk("Failed to open: " .. c.url, "hd"), mk(""), mk(tostring(err or "connection or parse error"), "fg")}
+    c.msg = tostring(err or "failed")
+    c.top = 0
+    stitle()
+  end
+
+  local function apply_done(furl, title, nl, nlk)
+    local ls = {}
+    nl = nl or 0
+    for i = 1, nl do ls[i] = web.line(i) or {} end
+    c.lines, c.links = ls, {}
+    c.url = (furl and furl ~= "") and furl or c.url
+    c.pg_title = (title and title ~= "") and title or c.url
+    c.imgs = (web.images and web.images()) or {}
+    local ni = 0
+    for _, im in ipairs(c.imgs) do if im.surf then ni = ni + 1 end end
+    c.msg = nl .. "L  " .. (nlk or 0) .. " links" .. (ni > 0 and ("  " .. ni .. " img") or "")
+    c.inp = UI.input(c.url)
+    c.top = U.clamp(c.want_top or 0, 0, math.max(0, #c.lines - vrows(c.h)))
+    c.want_top = nil
+    stitle()
+  end
+
+  function N.stop()
+    if not c.loading then return end
+    if type(web) == "table" and web.stop then pcall(web.stop) end
+    c.loading = false
+    c.msg = "Stopped"
+    stitle()
+    if c.win then c.win.cdirty = true end
+  end
+
+  function N.step()
+    if not c.loading or type(web) ~= "table" or not web.step then return false end
+    local st, a1, a2, a3, a4 = web.step()
+    if st == "done" then
+      c.loading = false
+      apply_done(a1, a2, a3, a4)
+      return true
+    elseif st == "error" then
+      c.loading = false
+      show_err(a1)
+      return true
+    elseif st == "idle" then
+      c.loading = false
+      return true
+    else
+      local msg = (PHASE[st] or (tostring(st) .. "...")) .. (a1 and a1 ~= "" and (" " .. a1) or "")
+      if msg ~= c.msg then c.msg = msg return true end
+      return false
+    end
+  end
+
   function N.go(url, nohist, restore_top)
     url = U.trim(url or "")
     if url == "" then url = c.home end
     if not url:find("://", 1, true) and url:sub(1, 6) ~= "about:" then
       url = (url:sub(1, 1) == "/" and "file://" or "http://") .. url
     end
+    if c.loading and type(web) == "table" and web.stop then pcall(web.stop) end
+    c.loading = false
+    N.free_imgs()
     if not nohist and c.url ~= "" and #c.lines > 0 then
       c.hist[#c.hist + 1] = {url = c.url, top = c.top}
       if #c.hist > 30 then table.remove(c.hist, 1) end
     end
     c.url_focus, c.bmk_open, c.hlink, c.hurl = false, false, nil, nil
-    c.msg = "Loading " .. url .. "..."
-    if c.win then c.win.cdirty = true W.render() end
-    if type(web) == "table" and web.open then
+    c.url = url
+    c.inp = UI.input(url)
+    c.want_top = restore_top or 0
+    if type(web) == "table" and web.start and web.step then
+      local ok, err = web.start(url)
+      if not ok then show_err(err)
+      else c.loading = true c.msg = "Loading " .. url .. "..." stitle() N.step() end
+    elseif type(web) == "table" and web.open then
+      c.msg = "Loading " .. url .. "..."
+      if c.win then c.win.cdirty = true W.render() end
       local ok, furl, title, nl, nlk, err = web.open(url)
-      if ok then
-        local ls = {}
-        nl = nl or 0
-        for i = 1, nl do ls[i] = web.line(i) or {} end
-        c.lines, c.links = ls, {}
-        c.url = (furl and furl ~= "") and furl or url
-        c.pg_title = (title and title ~= "") and title or c.url
-        c.msg = nl .. "L  " .. (nlk or 0) .. " links"
-      else
-        c.url, c.pg_title, c.links = url, "Error", {}
-        c.lines = {mk("Failed to open: " .. url, "hd"), mk(""), mk(tostring(err or "connection or parse error"), "fg")}
-        c.msg = tostring(err or "failed")
-      end
+      if ok then apply_done(furl, title, nl, nlk) else show_err(err) end
     else
-      c.url = url
       fallback(url)
+      c.inp = UI.input(c.url)
+      c.top = U.clamp(restore_top or 0, 0, math.max(0, #c.lines - vrows(c.h)))
+      c.want_top = nil
+      stitle()
     end
-    c.inp = UI.input(c.url)
-    c.top = U.clamp(restore_top or 0, 0, math.max(0, #c.lines - vrows(c.h)))
-    stitle()
     if c.win then c.win.cdirty = true end
   end
 
@@ -310,28 +451,6 @@ return function(W, c, UI, vrows, stitle)
     if not id or id <= 0 then return nil end
     if c.links[id] then return c.links[id] end
     if type(web) == "table" and web.link then c.links[id] = web.link(id) return c.links[id] end
-  end
-
-  function N.color(r)
-    if r.lk and r.lk > 0 then return c.c_lk or 0x66b3ff end
-    local k = PAL[r.c] or VMAP[r.c] or r.c
-    if k == "hd" then return c.c_hd or 0xffd166 elseif k == "bd" then return c.c_bd or 0xffffff
-    elseif k == "bul" then return c.c_bul or 0x66dd88 elseif k == "dim" then return c.c_dim or 0x7a849e
-    elseif k == "lk" then return c.c_lk or 0x66b3ff elseif type(k) == "number" and k > 15 then return k end
-    return c.fg or 0xe0e6f0
-  end
-
-  function N.hit(x, y)
-    if y < G.TH or y >= c.h - G.BH or x >= c.w - G.SB then return nil end
-    local ln = c.lines[c.top + (y - G.TH - 4) // (16 * c.sc) + 1]
-    if not ln then return nil end
-    local col, pos = (x - G.PAD) // (8 * c.sc), 0
-    if col < 0 then return nil end
-    for _, r in ipairs(ln) do
-      local t = r.t or ""
-      if col >= pos and col < pos + #t then return (r.lk and r.lk > 0) and r.lk or nil end
-      pos = pos + #t
-    end
   end
 
   return N

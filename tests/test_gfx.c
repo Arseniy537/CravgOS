@@ -1,10 +1,15 @@
 /* тесты gfx.h / luagfx.h: примитивы, поверхности, события, os.exec */
+static char test_ser[4096]; static int test_ser_n;
+static void test_ser_puts(const char *s) { while (*s && test_ser_n < (int)sizeof test_ser - 1) test_ser[test_ser_n++] = *s++; test_ser[test_ser_n] = 0; }
+#define PERF_SERIAL_PUTS(s) test_ser_puts(s)
+static unsigned int test_mem_mib = 128;
+#define PERF_RAM_TOTAL_MIB() test_mem_mib
 #include "gfx_env.h"
 /* среда для fbcon.h (консоль поверх пикселей) */
 static u16 vga_mem[W * H]; static u16 *vga = vga_mem;
 static int fbc_cur = 1, fbc_force;
-static u32 mem_mib(void) { return 128; }
-static const u8 romfont[4096] = {0}; static const u8 fbinfo[32] = {0};
+static u32 mem_mib(void) { return test_mem_mib; }
+static const u8 romfont[4096] = {0}; static u8 fbinfo[32] = {0};
 #define CYR_N 1
 static const u8 cyr_code[1] = {0x80}; static const u8 cyr_font[1][16] = {{0}};
 static void putu(u32 n) { char b[12]; int i = 0; if (!n) b[i++] = '0'; while (n) { b[i++] = (char)('0' + n % 10); n /= 10; } while (i) t_putc(b[--i]); }
@@ -110,6 +115,27 @@ int main(void) {
     { int bnd = 0; vclock = 10340; for (int k = 0; k < 3; k++) { fbc_sync(); bnd++; } CHECK(bnd == 3); }
     /* gfx_boot: разбор fbinfo и подготовка (здесь fbinfo пуст -> пиксельного режима нет) */
     gx_ok = 0; gfx_boot(); CHECK(gx_ok == 0);
+    /* gfx_boot: проверка границ на 32/64 MiB RAM и неверного LFB / pitch */
+    *(u32 *)fbinfo = 0x31494246u; *(u32 *)(fbinfo + 4) = 0xE0000000u;
+    *(u16 *)(fbinfo + 8) = 1024; *(u16 *)(fbinfo + 10) = 768; *(u16 *)(fbinfo + 12) = 4096;
+    fbinfo[14] = 32; fbinfo[15] = 16; fbinfo[16] = 8; fbinfo[17] = 0;
+    test_mem_mib = 32; gx_ok = 0; gfx_boot(); CHECK(gx_ok == 0);   /* < 40 MiB отклоняется */
+    test_mem_mib = 64;
+    *(u32 *)(fbinfo + 4) = 0x02000000u; gx_ok = 0; gfx_boot(); CHECK(gx_ok == 0); /* перекрытие LFB с 0x1000000..0x3800000 */
+    *(u32 *)(fbinfo + 4) = 0xE0000000u; *(u16 *)(fbinfo + 12) = 2048; gx_ok = 0; gfx_boot(); CHECK(gx_ok == 0); /* pitch < w*4 */
+    memset(fbinfo, 0, sizeof fbinfo);
+    test_mem_mib = 128;
+
+    /* os.perf* телеметрия и /home/perf.log + COM1 */
+    fs_init(); env_init(); test_ser_n = 0; test_ser[0] = 0;
+    run_g("os.perf_clear() os.perf_frame(42, 3, 12, 25, 2) os.perf_mark('web:dns', 50, 'slow.test') "
+          "local p = os.perf() local ev = os.perf_events() local d = os.perf_dump(true) "
+          "print(p.lua_max > 0, p.gfx_maxs == 192, p.fs_max_files == 128, p.peak_frame_ms >= 42, #ev >= 2, ev[1].tag, ev[2].tag, #d > 20, fs.exists('/home/perf.log')) "
+          "os.perf_clear() print(#os.perf_events())");
+    CHECK(strstr(out, "true\ttrue\ttrue\ttrue\ttrue\twm:frame\tweb:dns\ttrue\ttrue\n0\n"));
+    CHECK(strstr(test_ser, "SPIKE ") && strstr(test_ser, "tag=web:dns") && strstr(test_ser, "PERF "));
+    { int fi = fs_resolve("/home/perf.log"); CHECK(fi >= 0 && fsn[fi].size > 20 && fsn[fi].size < 6144); }
+
     if (fails) { printf("test_gfx: %d FAILED\n", fails); return 1; }
     printf("test_gfx: OK\n");
     return 0;

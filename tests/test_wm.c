@@ -145,7 +145,7 @@ int main(int argc, char **argv) {
     CHECK(cp_checks == 5);
 
     /* ---- программы: панель, обои, лаунчер, терминал, файловый менеджер, меню ---- */
-    { const char *b[] = {"cravgbar.stp", "cravgbg.stp", "cravgrun.stp", "cravgterm.stp", "cravgfm.stp", "cwm-doc.stp"}; for (int i = 0; i < 6; i++) install_bundle(b[i]); }
+    { const char *b[] = {"cravgbar.stp", "cravgbg.stp", "cravgrun.stp", "cravgterm.stp", "cravgfm.stp", "cwm-doc.stp", "cravgtask.stp", "cravgweb.stp"}; for (int i = 0; i < 8; i++) install_bundle(b[i]); }
     fs_create("/lua", 1); { int f = fs_create("/lua/a.txt", 0); const char *t = "first line\nsecond line\nthird\n"; fs_write(f, t, (int)strlen(t), 0); }
     fs_create("/lua/sub", 1);
     cfg("rc.xml",
@@ -153,6 +153,8 @@ int main(int argc, char **argv) {
         "<autostart><run>cravgbg</run><run>cravgbar</run></autostart><menu file=\"/etc/cravgwm/menu.xml\"/>\n"
         "<keyboard><keybind key=\"W-Return\"><action name=\"Execute\"><command>cravgterm</command></action></keybind>\n"
         " <keybind key=\"W-f\"><action name=\"Execute\"><command>cravgfm /lua</command></action></keybind>\n"
+        " <keybind key=\"W-t\"><action name=\"Execute\"><command>cravgtask</command></action></keybind>\n"
+        " <keybind key=\"W-w\"><action name=\"Execute\"><command>cravgweb</command></action></keybind>\n"
         " <keybind key=\"W-r\"><action name=\"Execute\"><command>cravgrun</command></action></keybind></keyboard>\n"
         "<mouse><context name=\"Root\"><mousebind button=\"Right\" action=\"Press\"><action name=\"ShowMenu\"><menu>root-menu</menu></action></mousebind></context>\n"
         " <context name=\"Titlebar\"><mousebind button=\"Left\" action=\"Drag\"><action name=\"Move\"/></mousebind></context></mouse></cravgwm>");
@@ -172,11 +174,14 @@ int main(int argc, char **argv) {
     sK(10, 8); sW(3); sT("help"); sK(10, 0); sW(1); sT("echo hi there"); sK(10, 0); sW(1); sT("lua 6*7"); sK(10, 0); sW(1); sT("hi"); sK(10, 0); sW(1); sT("rm -rf /"); sK(10, 0); sW(2); sS("ap2_terminal"); sF(chk_ap_term);
     sK('f', 8); sW(3); sK(term_DOWN, 0); sW(1); sK(term_DOWN, 0); sW(2); sS("ap3_files"); sF(chk_ap_fm);
     sK('r', 8); sW(3); sT("cravgt"); sW(2); sS("ap4_run"); sF(chk_ap_run); sK(10, 0); sW(4);
+    sK('t', 8); sW(3); sK('2', 0); sW(2); sK('3', 0); sW(2); sK('1', 0); sW(2); sK('g', 0); sW(2); sK('d', 0); sW(2); sK(0x113, 4); sW(2);
+    sK('w', 8); sW(3); sK('l', 2); sW(1); sT("file:///etc/cravgwm/cravgweb.xml"); sK(10, 0); sW(3); sK(0x113, 4); sW(2);
     sA(900, 150, 0, 0); sW(1); sA(900, 150, 2, 0); sW(1); sA(900, 150, 0, 0); sW(3); sS("ap5_menu"); sF(chk_ap_menu);
     sA(950, 211, 0, 0); sW(1); sA(950, 211, 1, 0); sW(1); sA(950, 211, 0, 0); sW(4); sS("ap6_end"); sF(chk_ap_end);
     sK(8, 6); sW(2);
     run_at("cravgwm");
     CHECK(!strstr(out, "lua: "));
+    CHECK(fs_resolve("/home/perf.log") >= 0);
     CHECK(ap_checks == 6);
 
     /* ---- встроенная конфигурация по умолчанию (без файлов в /etc/cravgwm/) ---- */

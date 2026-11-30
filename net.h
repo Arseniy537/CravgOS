@@ -101,6 +101,24 @@ static const u8 *net_mac_for(u32 dst) {
     }
     return 0;
 }
+/* неблокирующий шаг ARP: 1 готов, 0 ждём, -1 отказ */
+static int net_arp_step(u32 dst, int *try_i, u32 *t0, const u8 **out) {
+    u32 hop = ((dst & nmask) == (nip & nmask)) ? dst : ngw;
+    if (!hop) return -1;
+    const u8 *m = arp_find(hop);
+    if (m) { if (out) *out = m; return 1; }
+    u32 now = ms_now();
+    if (*try_i == 0 || now - *t0 >= 400) {
+        if (*try_i >= 3) return -1;
+        arp_send(1, bcast, hop, zero6);
+        *t0 = now;
+        (*try_i)++;
+    }
+    net_poll();
+    m = arp_find(hop);
+    if (m) { if (out) *out = m; return 1; }
+    return 0;
+}
 static u16 udp_sum(u32 src, u32 dst, const u8 *seg, int len) {
     u32 sum = (src >> 16) + (src & 0xFFFF) + (dst >> 16) + (dst & 0xFFFF) + 17 + len;
     int n = len;
@@ -222,6 +240,36 @@ static int net_dhcp_ex(int tries, u32 ms) {
 }
 
 static int net_dhcp(void) { return net_dhcp_ex(3, 2000); }
+static u32 dhcp_nb_save;
+static int dhcp_nb_phase, dhcp_nb_try;
+static u32 dhcp_nb_t0;
+static void dhcp_nb_init(void) { dhcp_nb_save = nip; nip = 0; dhcp_got = 0; dhcp_nb_phase = 0; dhcp_nb_try = 0; }
+static int dhcp_nb_step(void) {
+    u32 now = ms_now();
+    if (dhcp_nb_phase == 0) {
+        dhcp_got = 0; dhcp_send(1); dhcp_nb_t0 = now; dhcp_nb_phase = 1;
+        return 0;
+    }
+    net_poll();
+    if (dhcp_nb_phase == 1) {
+        if (dhcp_got == 2) { dhcp_send(3); dhcp_got = 0; dhcp_nb_t0 = now; dhcp_nb_phase = 2; return 0; }
+        if (now - dhcp_nb_t0 >= 1000) {
+            if (++dhcp_nb_try >= 2) { nip = dhcp_nb_save; return -1; }
+            dhcp_nb_phase = 0;
+        }
+        return 0;
+    }
+    if (dhcp_got == 5 && dhcp_yi) {
+        nip = dhcp_yi; nmask = dhcp_mask_ ? dhcp_mask_ : 0xFFFFFF00u; ngw = dhcp_gw_; ndns = dhcp_dns_;
+        arp_clear();
+        return 1;
+    }
+    if (now - dhcp_nb_t0 >= 1000) {
+        if (++dhcp_nb_try >= 2) { nip = dhcp_nb_save; return -1; }
+        dhcp_nb_phase = 0;
+    }
+    return 0;
+}
 
 /* ---- DNS ---- */
 static u16 dns_id = 0x1234;
@@ -298,6 +346,28 @@ static int tcp_connect_ex(u32 ip, u16 port, int tries, u32 ms) {
     return -1;
 }
 static int tcp_connect(u32 ip, u16 port) { return tcp_connect_ex(ip, port, 3, 1200); }
+static void tcp_connect_nb_init(u32 ip, u16 port, const u8 *mac) {
+    tcp_state = TCP_CLOSED; tcp_fin = tcp_rst = tcp_overflow = 0; tcp_blen = 0;
+    for (int i = 0; i < 6; i++) tcp_dmac[i] = mac[i];
+    tcp_rip = ip; tcp_rport = port;
+    if (++tcp_lport > 60000) tcp_lport = 40000;
+    tcp_iss = ms_now() * 64000u + 12345u + ip;
+    tcp_snd_una = tcp_snd_nxt = tcp_iss; tcp_rcv_nxt = 0;
+    tcp_state = TCP_SYN;
+}
+static int tcp_connect_nb_step(int *try_i, u32 *t0, int tries, u32 ms) {
+    u32 now = ms_now();
+    if (*try_i == 0 || now - *t0 >= ms) {
+        if (*try_i >= tries) { tcp_state = TCP_CLOSED; return -1; }
+        tcp_emit(0x02, 0, 0);
+        *t0 = now;
+        (*try_i)++;
+    }
+    net_poll();
+    if (tcp_state == TCP_ESTAB) return 1;
+    if (tcp_rst) { tcp_state = TCP_CLOSED; return -1; }
+    return 0;
+}
 static void tcp_in(u32 src, u32 dst, const u8 *seg, int len) {
     if (len < 20 || tcp_state == TCP_CLOSED) return;
     if (src != tcp_rip || rd16(seg) != tcp_rport || rd16(seg + 2) != tcp_lport) return;

@@ -279,6 +279,79 @@ static int http_tls_dead(void) {
 }
 #endif
 
+static int http_build_req(char *req, int max, const char *host, int port, int https, const char *path) {
+    int n = 0;
+    h_apnd(req, &n, max, "GET "); h_apnd(req, &n, max, path);
+    h_apnd(req, &n, max, " HTTP/1.0\r\nHost: "); h_apnd(req, &n, max, host);
+    if ((!https && port != 80) || (https && port != 443)) {
+        char ps[12]; int pi = 0;
+        ps[pi++] = ':';
+        int pv = port, pdiv = 10000;
+        while (pdiv > 1 && pv / pdiv == 0) pdiv /= 10;
+        while (pdiv >= 1) { ps[pi++] = '0' + (pv / pdiv); pv %= pdiv; pdiv /= 10; }
+        ps[pi] = 0;
+        h_apnd(req, &n, max, ps);
+    }
+    h_apnd(req, &n, max, "\r\nUser-Agent: Mozilla/5.0 (compatible; Cravgos/0.9.3; x86_64)\r\nAccept: ");
+    h_apnd(req, &n, max, http_accept);
+    h_apnd(req, &n, max, "\r\nConnection: close\r\n\r\n");
+    return n;
+}
+static int http_finish_resp(struct hres *r, int https, int hdr_end, int clen) {
+    int total = https ? http_tls_len() : tcp_blen;
+    r->truncated = tcp_overflow || (https && http_tls_over());
+    if (hdr_end < 0) hdr_end = http_find_hdr_end(http_buf, total, 0);
+    if (hdr_end < 0 || total < 12) {
+#ifdef HTTP_TLS
+        if (https && tls_err != TLSE_NONE) return HE_TLS;
+#endif
+        return HE_NORESP;
+    }
+    int st = 0, i = 0;
+    while (i < total && http_buf[i] != ' ') i++;
+    i++;
+    while (i < total && http_buf[i] >= '0' && http_buf[i] <= '9') st = st * 10 + (http_buf[i++] - '0');
+    r->status = st;
+    http_hdr(http_buf, hdr_end, "location:", r->loc, sizeof r->loc);
+    http_hdr(http_buf, hdr_end, "content-type:", r->ctype, sizeof r->ctype);
+    char te[24];
+    int body_len = total - hdr_end;
+    if (http_hdr(http_buf, hdr_end, "transfer-encoding:", te, sizeof te) && ci_prefix(te, "chunked"))
+        body_len = http_dechunk(http_buf, hdr_end, body_len);
+    else if (clen >= 0 && clen < body_len) body_len = clen;
+    r->body_off = hdr_end; r->body_len = body_len;
+    http_buf[hdr_end + body_len] = 0;
+    int is_html = 0, is_text = 0;
+    for (int k = 0; r->ctype[k]; k++) {
+        if (ci_prefix(r->ctype + k, "html")) is_html = 1;
+        if (ci_prefix(r->ctype + k, "text/")) is_text = 1;
+    }
+    if (!r->ctype[0]) { is_text = 1; is_html = (body_len > 0 && http_buf[hdr_end] == '<'); }
+    r->html = is_html ? 1 : (is_text ? 0 : -1);
+    return 0;
+}
+static void http_parse_hdr_meta(int hdr_end, int *clen, int *is_chunked) {
+    char v[24];
+    if (http_hdr(http_buf, hdr_end, "content-length:", v, sizeof v)) {
+        int c = 0;
+        for (int i = 0; v[i] >= '0' && v[i] <= '9'; i++) if (c < 100000000) c = c * 10 + (v[i] - '0');
+        *clen = c;
+    }
+    if (http_hdr(http_buf, hdr_end, "transfer-encoding:", v, sizeof v) && ci_prefix(v, "chunked")) *is_chunked = 1;
+}
+static int http_rx_done(int https, int hdr_end, int clen, int is_chunked, int rl) {
+    if (tcp_fin || tcp_rst || tcp_state == TCP_CLOSED || tcp_overflow || (https && http_tls_done())) return 1;
+    if (hdr_end >= 0 && clen >= 0 && rl - hdr_end >= clen) return 1;
+    if (hdr_end >= 0 && is_chunked && clen < 0 && rl >= hdr_end + 5) {
+        const u8 *b = http_buf + hdr_end;
+        int bl = rl - hdr_end;
+        if (bl == 5 && b[0] == '0' && b[1] == '\r' && b[2] == '\n' && b[3] == '\r' && b[4] == '\n') return 1;
+        if (bl >= 5 && b[bl - 5] == '\r' && b[bl - 4] == '\n' && b[bl - 3] == '0' && b[bl - 2] == '\r' && b[bl - 1] == '\n') return 1;
+        if (bl >= 7 && b[bl - 7] == '\r' && b[bl - 6] == '\n' && b[bl - 5] == '0' && b[bl - 4] == '\r' && b[bl - 3] == '\n' && b[bl - 2] == '\r' && b[bl - 1] == '\n') return 1;
+    }
+    return 0;
+}
+
 static int http_fetch_inner(const char *url, struct hres *r) {
     char host[128], path[400];
     int https, port;
@@ -312,21 +385,8 @@ static int http_fetch_inner(const char *url, struct hres *r) {
         if (tls_handshake(host) < 0) { tcp_close(); return http_aborted ? HE_ABORT : HE_TLS; }
     }
 #endif
-    char req[800]; int n = 0;
-    h_apnd(req, &n, sizeof req, "GET "); h_apnd(req, &n, sizeof req, path);
-    h_apnd(req, &n, sizeof req, " HTTP/1.0\r\nHost: "); h_apnd(req, &n, sizeof req, host);
-    if ((!https && port != 80) || (https && port != 443)) {
-        char ps[12]; int pi = 0;
-        ps[pi++] = ':';
-        int pv = port, pdiv = 10000;
-        while (pdiv > 1 && pv / pdiv == 0) pdiv /= 10;
-        while (pdiv >= 1) { ps[pi++] = '0' + (pv / pdiv); pv %= pdiv; pdiv /= 10; }
-        ps[pi] = 0;
-        h_apnd(req, &n, sizeof req, ps);
-    }
-    h_apnd(req, &n, sizeof req, "\r\nUser-Agent: Mozilla/5.0 (compatible; Cravgos/0.9.2; x86_64)\r\nAccept: ");
-    h_apnd(req, &n, sizeof req, http_accept);
-    h_apnd(req, &n, sizeof req, "\r\nConnection: close\r\n\r\n");
+    char req[800];
+    int n = http_build_req(req, sizeof req, host, port, https, path);
 #ifdef HTTP_TLS
     if (https) { if (tls_send((const u8 *)req, n) < 0) { tcp_close(); return (http_abort && http_abort()) ? HE_ABORT : HE_SEND; } }
     else
@@ -354,63 +414,15 @@ static int http_fetch_inner(const char *url, struct hres *r) {
         if (hdr_end < 0) {
             hdr_end = http_find_hdr_end(http_buf, rl, scan);
             scan = rl > 3 ? rl - 3 : 0;
-            if (hdr_end >= 0) {
-                char v[24];
-                if (http_hdr(http_buf, hdr_end, "content-length:", v, sizeof v)) {
-                    clen = 0;
-                    for (int i = 0; v[i] >= '0' && v[i] <= '9'; i++) {
-                        if (clen < 100000000) clen = clen * 10 + (v[i] - '0');
-                    }
-                }
-                if (http_hdr(http_buf, hdr_end, "transfer-encoding:", v, sizeof v) && ci_prefix(v, "chunked"))
-                    is_chunked = 1;
-            }
+            if (hdr_end >= 0) http_parse_hdr_meta(hdr_end, &clen, &is_chunked);
         }
-        if (tcp_fin || tcp_rst || tcp_state == TCP_CLOSED || tcp_overflow || (https && http_tls_done())) break;
-        if (hdr_end >= 0 && clen >= 0 && rl - hdr_end >= clen) break;
-        if (hdr_end >= 0 && is_chunked && clen < 0 && rl >= hdr_end + 5) {
-            const u8 *b = http_buf + hdr_end;
-            int bl = rl - hdr_end;
-            if (bl == 5 && b[0] == '0' && b[1] == '\r' && b[2] == '\n' && b[3] == '\r' && b[4] == '\n') break;
-            if (bl >= 5 && b[bl - 5] == '\r' && b[bl - 4] == '\n' && b[bl - 3] == '0' && b[bl - 2] == '\r' && b[bl - 1] == '\n') break;
-            if (bl >= 7 && b[bl - 7] == '\r' && b[bl - 6] == '\n' && b[bl - 5] == '0' && b[bl - 4] == '\r' && b[bl - 3] == '\n' && b[bl - 2] == '\r' && b[bl - 1] == '\n') break;
-        }
+        if (http_rx_done(https, hdr_end, clen, is_chunked, rl)) break;
         u32 now = ms_now();
         if (now - t_last > 8000 || now - t_start > 40000) break;
         if (http_abort && http_abort()) { http_shutdown(https); return HE_ABORT; }
     }
     http_shutdown(https);
-    int total = https ? http_tls_len() : tcp_blen;
-    r->truncated = tcp_overflow || (https && http_tls_over());
-    if (hdr_end < 0) hdr_end = http_find_hdr_end(http_buf, total, 0);
-    if (hdr_end < 0 || total < 12) {
-#ifdef HTTP_TLS
-        if (https && tls_err != TLSE_NONE) return HE_TLS;
-#endif
-        return HE_NORESP;
-    }
-    int st = 0, i = 0;
-    while (i < total && http_buf[i] != ' ') i++;
-    i++;
-    while (i < total && http_buf[i] >= '0' && http_buf[i] <= '9') st = st * 10 + (http_buf[i++] - '0');
-    r->status = st;
-    http_hdr(http_buf, hdr_end, "location:", r->loc, sizeof r->loc);
-    http_hdr(http_buf, hdr_end, "content-type:", r->ctype, sizeof r->ctype);
-    char te[24];
-    int body_len = total - hdr_end;
-    if (http_hdr(http_buf, hdr_end, "transfer-encoding:", te, sizeof te) && ci_prefix(te, "chunked"))
-        body_len = http_dechunk(http_buf, hdr_end, body_len);
-    else if (clen >= 0 && clen < body_len) body_len = clen;
-    r->body_off = hdr_end; r->body_len = body_len;
-    http_buf[hdr_end + body_len] = 0;
-    int is_html = 0, is_text = 0;
-    for (int k = 0; r->ctype[k]; k++) {
-        if (ci_prefix(r->ctype + k, "html")) is_html = 1;
-        if (ci_prefix(r->ctype + k, "text/")) is_text = 1;
-    }
-    if (!r->ctype[0]) { is_text = 1; is_html = (body_len > 0 && http_buf[hdr_end] == '<'); }
-    r->html = is_html ? 1 : (is_text ? 0 : -1);
-    return 0;
+    return http_finish_resp(r, https, hdr_end, clen);
 }
 static int http_fetch(const char *url, struct hres *r) {
     int (*prev_na)(void) = net_abort;
@@ -517,5 +529,331 @@ static u32 http_resolve(const char *name) {                  /* обычный D
     ip = http_doh_lookup(name);
     if (ip) { dns_via_doh = 1; dns_why = 0; }
     return ip;
+}
+
+/* ---- Асинхронный (шаговый, без зависаний) HTTP/HTTPS-клиент ---- */
+#define HA_IDLE      0
+#define HA_DNS_ARP   1
+#define HA_DNS_WAIT  2
+#define HA_TCP_ARP   3
+#define HA_TCP_SYN   4
+#define HA_TLS_HS    5
+#define HA_HTTP_TX   6
+#define HA_HTTP_RX   7
+#define HA_DONE      8
+#define HA_ERR       9
+
+static struct {
+    int st, err, https, port, hop;
+    u32 ip, t0, t_start, t_last;
+    int arp_try, tcp_try, dns_si, dns_ns, dns_try, dns_ql;
+    int dns_nx, dns_err, dns_nodata, dns_silent, dns_noarp, dns_gwnoarp;
+    u32 dns_srv[6];
+    u8 dns_q[300];
+    int in_doh, doh_k;
+    u32 doh_ip;
+    const char *save_accept;
+    char cur_url[256], doh_target[256], host[128], path[400], req[800];
+    int req_len, last_len, hdr_end, clen, is_chunked, scan;
+    struct hres *res;
+} ha;
+
+static void http_async_stop(void) {
+    if (ha.st != HA_IDLE && ha.st != HA_DONE && ha.st != HA_ERR) {
+#ifdef HTTP_TLS
+        if (ha.https) tls_close_notify();
+#endif
+        if (tcp_state == TCP_ESTAB) tcp_emit(0x11, 0, 0);
+        tcp_state = TCP_CLOSED;
+        if (ha.in_doh && ha.save_accept) http_accept = ha.save_accept;
+    }
+    ha.st = HA_IDLE; ha.in_doh = 0; ha.doh_ip = 0;
+}
+static int ha_start_doh(int k);
+static int ha_fail(int e) {
+    if (ha.in_doh) {
+        int nk = ha.doh_k + 1;
+        if (nk < 2 && ha_start_doh(nk)) return HA_DNS_WAIT;
+        if (ha.save_accept) http_accept = ha.save_accept;
+        ha.in_doh = 0;
+        e = HE_DNS;
+    }
+    ha.err = e; ha.st = HA_ERR; return e;
+}
+static int ha_begin_hop(const char *url, u32 known_ip) {
+    struct hres *r = ha.res;
+    r->status = 0; r->html = 0; r->body_off = r->body_len = r->truncated = 0; r->loc[0] = r->ctype[0] = 0;
+#ifdef HTTP_TLS
+    tls_err = TLSE_NONE; tls_alert = 0; tls_closed = 0; tls_up = 0;
+    tls_plen = 0; tls_poverflow = 0; tls_rlen = 0; tls_rpos = 0;
+#endif
+    if (!http_buf || http_max <= 0) return ha_fail(HE_URL);
+    if (http_parse_url(url, &ha.https, ha.host, sizeof ha.host, &ha.port, ha.path, sizeof ha.path) < 0) return ha_fail(HE_URL);
+    if (ha.https && !http_raw) return ha_fail(HE_HTTPS);
+#ifndef HTTP_TLS
+    if (ha.https) return ha_fail(HE_HTTPS);
+#endif
+    if (!ha.in_doh) {
+        int k = 0;
+        while (url[k] && k < 255) { r->url[k] = url[k]; k++; }
+        r->url[k] = 0;
+    }
+    u32 ip = known_ip;
+    if (!ip) {
+        if ((ha.host[0] == '1' && ha.host[1] == '2' && ha.host[2] == '7' && ha.host[3] == '.') ||
+            (ci_prefix(ha.host, "localhost") && (ha.host[9] == 0 || ha.host[9] == '.'))) {
+            ip = (ngw && ((nip >> 8) == 0x0A0002u)) ? ngw : 0x7F000001u;
+        } else if (!net_parse_ip(ha.host, &ip)) {
+            ip = 0;
+        }
+    }
+    if (ip) {
+        ha.ip = ip; ha.arp_try = 0; ha.st = HA_TCP_ARP;
+        return 1;
+    }
+    ha.dns_ql = dns_build(ha.host, ha.dns_q);
+    dns_why = 1; dns_used = 0; dns_rcode = -1;
+    if (!ha.dns_ql) { dns_why = 4; return ha_fail(HE_DNS); }
+    u32 cand[6] = {
+        ndns, ngw,
+        ((nip >> 8) == 0x0A0002u) ? 0x0A000203u : 0,
+        ((ndns || ngw) && ngw) ? 0x4D580808u : 0,
+        ((ndns || ngw) && ngw) ? 0x08080808u : 0,
+        ((ndns || ngw) && ngw) ? 0x01010101u : 0
+    };
+    ha.dns_ns = 0;
+    for (int c = 0; c < 6; c++) {
+        int dup = 0;
+        for (int k = 0; k < ha.dns_ns; k++) if (ha.dns_srv[k] == cand[c]) dup = 1;
+        if (cand[c] && !dup) ha.dns_srv[ha.dns_ns++] = cand[c];
+    }
+    ha.dns_si = 0; ha.dns_try = 0; ha.arp_try = 0;
+    ha.dns_nx = ha.dns_err = ha.dns_nodata = ha.dns_silent = ha.dns_noarp = ha.dns_gwnoarp = 0;
+    ha.st = HA_DNS_ARP;
+    return 1;
+}
+static int ha_start_doh(int k) {
+#ifdef HTTP_TLS
+    static const char *base[2] = { "https://8.8.8.8/resolve?type=A&name=", "https://1.1.1.1/dns-query?type=A&name=" };
+    static const char *acc[2] = { "application/json", "application/dns-json" };
+    if (!http_doh_on || !http_raw || h_len(ha.host) > 200 || k >= 2) return 0;
+    if (!ha.in_doh) {
+        int i = 0;
+        while (ha.cur_url[i] && i < 255) { ha.doh_target[i] = ha.cur_url[i]; i++; }
+        ha.doh_target[i] = 0;
+        ha.save_accept = http_accept;
+        ha.in_doh = 1;
+    }
+    ha.doh_k = k;
+    http_accept = acc[k];
+    char u[300]; int n = 0; u[0] = 0;
+    h_apnd(u, &n, sizeof u, base[k]); h_apnd(u, &n, sizeof u, ha.host);
+    return ha_begin_hop(u, 0) > 0;
+#else
+    (void)k; return 0;
+#endif
+}
+static int http_async_start(const char *url, struct hres *r) {
+    http_async_stop();
+    http_aborted = 0;
+    ha.res = r; ha.hop = 0; ha.err = 0; ha.in_doh = 0; ha.doh_ip = 0;
+    ha.cur_url[0] = 0; r->url[0] = 0;
+    if (!url || !url[0]) return ha_fail(HE_URL);
+    int k = 0;
+    if (!ci_prefix(url, "http://") && !ci_prefix(url, "https://")) {
+        for (int i = 0; url[i]; i++) if (url[i] == ':' && url[i + 1] == '/' && url[i + 2] == '/') return ha_fail(HE_URL);
+        h_apnd(ha.cur_url, &k, sizeof ha.cur_url, "http://");
+    }
+    if (k + h_len(url) >= (int)sizeof ha.cur_url) return ha_fail(HE_URL);
+    h_apnd(ha.cur_url, &k, sizeof ha.cur_url, url);
+    return ha_begin_hop(ha.cur_url, 0);
+}
+/* шаг <= 8 мс; возвращает >0 (в процессе), 0 (готово), <0 (ошибка HE_*) */
+static int http_async_step(void) {
+    if (ha.st == HA_IDLE) return 0;
+    if (ha.st == HA_DONE) return 0;
+    if (ha.st == HA_ERR) return ha.err;
+    u32 slice_t0 = ms_now();
+    for (;;) {
+        if (ha.st == HA_DNS_ARP) {
+            while (ha.dns_si < ha.dns_ns && ha.dns_gwnoarp && (ha.dns_srv[ha.dns_si] & nmask) != (nip & nmask)) ha.dns_si++;
+            if (ha.dns_si >= ha.dns_ns) {
+                dns_why = ha.dns_nodata ? 5 : ha.dns_nx ? 4 : ha.dns_err ? 6 : ha.dns_silent ? 3 : ha.dns_noarp ? 2 : 1;
+                if (!ha.in_doh && dns_why != 1 && dns_why != 2 && ha_start_doh(0)) continue;
+                return ha_fail(HE_DNS);
+            }
+            u32 srv = ha.dns_srv[ha.dns_si];
+            dns_used = srv;
+            const u8 *m = 0;
+            int ar = net_arp_step(srv, &ha.arp_try, &ha.t0, &m);
+            if (ar < 0) {
+                ha.dns_noarp = 1;
+                if (ngw && (srv == ngw || (srv & nmask) != (nip & nmask))) ha.dns_gwnoarp = 1;
+                ha.dns_si++; ha.arp_try = 0;
+                continue;
+            }
+            if (ar > 0) {
+                dns_done = 0; dns_ip = 0;
+                udp_send(m, nip, srv, dns_port, 53, ha.dns_q, ha.dns_ql);
+                ha.dns_try = 1; ha.t0 = ms_now(); ha.st = HA_DNS_WAIT;
+            }
+        } else if (ha.st == HA_DNS_WAIT) {
+            net_poll();
+            if (dns_done == 1) {
+                dns_why = 0; ha.ip = dns_ip; ha.arp_try = 0; ha.st = HA_TCP_ARP;
+                continue;
+            }
+            if (dns_done == 2) {
+                if (dns_rcode == 3) ha.dns_nx = 1; else if (dns_rcode > 0) ha.dns_err = 1; else ha.dns_nodata = 1;
+                ha.dns_si++; ha.arp_try = 0; ha.st = HA_DNS_ARP;
+                continue;
+            }
+            if (ms_now() - ha.t0 >= 700) {
+                if (ha.dns_try < (ha.dns_si < 2 ? 2 : 1)) {
+                    const u8 *m = arp_find(((ha.dns_srv[ha.dns_si] & nmask) == (nip & nmask)) ? ha.dns_srv[ha.dns_si] : ngw);
+                    if (m) udp_send(m, nip, ha.dns_srv[ha.dns_si], dns_port, 53, ha.dns_q, ha.dns_ql);
+                    ha.dns_try++; ha.t0 = ms_now();
+                } else {
+                    ha.dns_silent = 1; ha.dns_si++; ha.arp_try = 0; ha.st = HA_DNS_ARP;
+                    continue;
+                }
+            }
+        } else if (ha.st == HA_TCP_ARP) {
+            const u8 *m = 0;
+            int ar = net_arp_step(ha.ip, &ha.arp_try, &ha.t0, &m);
+            if (ar < 0) return ha_fail(HE_CONNECT);
+            if (ar > 0) {
+                tcp_buf = ha.https ? http_raw : http_buf; tcp_bmax = ha.https ? http_rawmax : http_max;
+                tcp_connect_nb_init(ha.ip, (u16)ha.port, m);
+                ha.tcp_try = 0; ha.st = HA_TCP_SYN;
+                continue;
+            }
+        } else if (ha.st == HA_TCP_SYN) {
+            int cr = tcp_connect_nb_step(&ha.tcp_try, &ha.t0, 3, 1200);
+            if (cr < 0) return ha_fail(HE_CONNECT);
+            if (cr > 0) {
+#ifdef HTTP_TLS
+                if (ha.https) {
+                    tls_raw = tcp_buf; tls_rlen = 0; tls_rpos = 0;
+                    tls_plain = http_buf; tls_pmax = http_max;
+                    tls_pump = http_tls_pump; tls_send_raw = http_tls_send; tls_dead = http_tls_dead; tls_ms = ms_now; tls_rand = http_rand;
+                    if (tls_hs_begin(ha.host) < 0) { tcp_state = TCP_CLOSED; return ha_fail(HE_TLS); }
+                    ha.st = HA_TLS_HS;
+                    return HA_TLS_HS;
+                }
+#endif
+                ha.req_len = http_build_req(ha.req, sizeof ha.req, ha.host, ha.port, ha.https, ha.path);
+                ha.tcp_try = 0; ha.st = HA_HTTP_TX;
+                continue;
+            }
+        } else if (ha.st == HA_TLS_HS) {
+#ifdef HTTP_TLS
+            int tr = tls_hs_step();
+            if (tr < 0) { tcp_state = TCP_CLOSED; return ha_fail(http_aborted ? HE_ABORT : HE_TLS); }
+            if (tr > 0) {
+                ha.req_len = http_build_req(ha.req, sizeof ha.req, ha.host, ha.port, ha.https, ha.path);
+                if (tls_send((const u8 *)ha.req, ha.req_len) < 0) { tcp_state = TCP_CLOSED; return ha_fail(HE_SEND); }
+                ha.t_start = ha.t_last = ms_now();
+                ha.last_len = 0; ha.hdr_end = -1; ha.clen = -1; ha.is_chunked = 0; ha.scan = 0;
+                ha.st = HA_HTTP_RX;
+                return HA_HTTP_RX;
+            }
+#else
+            return ha_fail(HE_HTTPS);
+#endif
+        } else if (ha.st == HA_HTTP_TX) {
+            u32 now = ms_now();
+            if (ha.tcp_try == 0 || now - ha.t0 >= 1000) {
+                if (ha.tcp_try >= 4) { tcp_state = TCP_CLOSED; return ha_fail(HE_SEND); }
+                u32 seq0 = tcp_snd_una;
+                tcp_snd_nxt = seq0;
+                tcp_emit(0x18, (const u8 *)ha.req, ha.req_len);
+                tcp_snd_nxt = seq0 + (u32)ha.req_len;
+                ha.t0 = now; ha.tcp_try++;
+            }
+            net_poll();
+            if (tcp_rst || tcp_state == TCP_CLOSED) return ha_fail(HE_SEND);
+            if ((int)(tcp_snd_una - tcp_snd_nxt) >= 0) {
+                ha.t_start = ha.t_last = ms_now();
+                ha.last_len = 0; ha.hdr_end = -1; ha.clen = -1; ha.is_chunked = 0; ha.scan = 0;
+                ha.st = HA_HTTP_RX;
+                continue;
+            }
+        } else if (ha.st == HA_HTTP_RX) {
+            net_poll();
+#ifdef HTTP_TLS
+            if (ha.https) {
+                tls_rlen = tcp_blen;
+                tls_process();
+                if (tls_rpos > 0) {
+                    int rem = tcp_blen - tls_rpos;
+                    if (rem < 0) rem = 0;
+                    for (int i = 0; i < rem; i++) tcp_buf[i] = tcp_buf[tls_rpos + i];
+                    tcp_blen = rem; tls_rpos = 0; tls_rlen = rem;
+                }
+            }
+#endif
+            int rl = ha.https ? http_tls_len() : tcp_blen;
+            if (rl != ha.last_len) { ha.last_len = rl; ha.t_last = ms_now(); }
+            if (ha.hdr_end < 0) {
+                ha.hdr_end = http_find_hdr_end(http_buf, rl, ha.scan);
+                ha.scan = rl > 3 ? rl - 3 : 0;
+                if (ha.hdr_end >= 0) http_parse_hdr_meta(ha.hdr_end, &ha.clen, &ha.is_chunked);
+            }
+            u32 now = ms_now();
+            if (http_rx_done(ha.https, ha.hdr_end, ha.clen, ha.is_chunked, rl) || now - ha.t_last > 8000 || now - ha.t_start > 40000) {
+#ifdef HTTP_TLS
+                if (ha.https) tls_close_notify();
+#endif
+                if (tcp_state == TCP_ESTAB) tcp_emit(0x11, 0, 0);
+                tcp_state = TCP_CLOSED;
+                int e = http_finish_resp(ha.res, ha.https, ha.hdr_end, ha.clen);
+                if (ha.in_doh) {
+                    static const u32 who[2] = { 0x08080808u, 0x01010101u };
+                    http_accept = ha.save_accept;
+                    if (e == 0 && ha.res->status == 200 && ha.res->body_len > 0) {
+                        const char *js = (const char *)http_buf + ha.res->body_off;
+                        u32 ip = json_first_ipv4(js, ha.res->body_len);
+                        if (ip) {
+                            dns_used = who[ha.doh_k]; dns_via_doh = 1; dns_why = 0;
+                            ha.in_doh = 0;
+                            return ha_begin_hop(ha.doh_target, ip);
+                        }
+                        if (json_status(js, ha.res->body_len) == 3) { dns_why = 4; ha.in_doh = 0; return ha_fail(HE_DNS); }
+                    }
+                    if (ha_start_doh(ha.doh_k + 1)) return HA_DNS_WAIT;
+                    ha.in_doh = 0;
+                    return ha_fail(HE_DNS);
+                }
+                if (e < 0) return ha_fail(e);
+                if (ha.res->status >= 300 && ha.res->status < 400 && ha.res->loc[0]) {
+                    char nx[256];
+                    if (url_resolve(ha.cur_url, ha.res->loc, nx, sizeof nx) < 0) return ha_fail(HE_URL);
+                    int same = 1;
+                    for (int k = 0; ha.cur_url[k] || nx[k]; k++) if (ha.cur_url[k] != nx[k]) { same = 0; break; }
+                    if (same) return ha_fail(HE_LOOP);
+                    if (++ha.hop >= 6) return ha_fail(HE_LOOP);
+                    for (int k = 0; nx[k]; k++) ha.cur_url[k] = nx[k];
+                    ha.cur_url[h_len(nx)] = 0;
+                    return ha_begin_hop(ha.cur_url, 0);
+                }
+                ha.st = HA_DONE;
+                return 0;
+            }
+        }
+        if (ms_now() - slice_t0 >= 8) break;
+    }
+    return ha.st;
+}
+static const char *http_async_phase(void) {
+    switch (ha.st) {
+        case HA_DNS_ARP: case HA_DNS_WAIT: return "dns";
+        case HA_TCP_ARP: case HA_TCP_SYN: return "tcp";
+        case HA_TLS_HS: return "tls";
+        case HA_HTTP_TX: case HA_HTTP_RX: return "http";
+        case HA_DONE: return "done";
+        case HA_ERR: return "error";
+        default: return "idle";
+    }
 }
 #endif

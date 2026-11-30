@@ -61,19 +61,6 @@ static int tls_peek_record(int *type, const u8 **pl, int *plen) {
     *type = h[0]; *pl = h + 5; *plen = len;
     return 1;
 }
-static int tls_wait_record(int *type, const u8 **pl, int *plen, u32 deadline) {
-    for (;;) {
-        int r = tls_peek_record(type, pl, plen);
-        if (r < 0) { tls_err = TLSE_PROTOCOL; return -1; }
-        if (r > 0) return 0;
-        tls_pump();
-        r = tls_peek_record(type, pl, plen);
-        if (r < 0) { tls_err = TLSE_PROTOCOL; return -1; }
-        if (r > 0) return 0;
-        if (tls_dead && tls_dead()) { tls_err = TLSE_TRANSPORT; return -1; }
-        if ((int)(tls_ms() - deadline) > 0) { tls_err = TLSE_TRANSPORT; return -1; }
-    }
-}
 static int tls_send_plain_rec(u8 type, const u8 *d, int len, int ver) {
     tls_out[0] = type; tls_out[1] = 3; tls_out[2] = ver; t_put16(tls_out + 3, len);
     for (int i = 0; i < len; i++) tls_out[5 + i] = d[i];
@@ -142,16 +129,20 @@ static int tls_hs_process(void) {
     }
     return 0;
 }
-static int tls_handshake(const char *host) {
-    u8 priv[32], pub[32], base[32], pms[32], master[48], kb[40], seed[64], tmp[600];
+static u8 tls_hs_priv[32], tls_hs_pub[32], tls_hs_master[48];
+static int tls_hs_st;
+static u32 tls_hs_deadline;
+
+static int tls_hs_begin(const char *host) {
+    u8 base[32], tmp[600];
     for (int i = 0; i < 32; i++) base[i] = 0;
     base[0] = 9;
     tls_err = TLSE_NONE; tls_alert = 0; tls_closed = 0; tls_up = 0; tls_plen = 0; tls_poverflow = 0;
     tls_hslen = 0; tls_rpos = 0; tls_cseq = tls_sseq = 0; tls_enc_r = tls_enc_w = 0;
-    tls_got_hello = tls_got_kx = tls_got_done = 0;
-    u32 deadline = tls_ms() + 20000;
-    tls_rand(tls_crand, 32); tls_rand(priv, 32);
-    x25519(pub, priv, base);
+    tls_got_hello = tls_got_kx = tls_got_done = 0; tls_hs_st = 0;
+    tls_hs_deadline = tls_ms() + 20000;
+    tls_rand(tls_crand, 32); tls_rand(tls_hs_priv, 32);
+    x25519(tls_hs_pub, tls_hs_priv, base);
     /* ---- ClientHello ---- */
     int hl = 0; while (host[hl]) hl++;
     if (hl > 200) { tls_err = TLSE_SIZE; return -1; }
@@ -180,67 +171,95 @@ static int tls_handshake(const char *host) {
     sha256_init(&tls_tr);
     sha256_update(&tls_tr, b, n);
     if (tls_send_plain_rec(22, b, n, 1) < 0) { tls_err = TLSE_TRANSPORT; return -1; }
-    /* ---- ответ сервера до ServerHelloDone ---- */
-    while (!tls_got_done) {
-        int type, plen; const u8 *pl;
-        if (tls_wait_record(&type, &pl, &plen, deadline) < 0) return -1;
-        if (type == 21) { tls_err = TLSE_ALERT; tls_alert = plen >= 2 ? pl[1] : 0; return -1; }
-        if (type != 22) { tls_err = TLSE_PROTOCOL; return -1; }
-        if (tls_hslen + plen > (int)sizeof tls_hs) { tls_err = TLSE_SIZE; return -1; }
-        for (int i = 0; i < plen; i++) tls_hs[tls_hslen + i] = pl[i];
-        tls_hslen += plen;
-        tls_rpos += 5 + plen;
-        if (tls_hs_process() < 0) return -1;
-    }
-    if (!tls_got_hello || !tls_got_kx) { tls_err = TLSE_PROTOCOL; return -1; }
-    /* ---- ключи ---- */
-    x25519(pms, priv, tls_spub);
-    u8 nz = 0; for (int i = 0; i < 32; i++) nz |= pms[i];
-    if (!nz) { tls_err = TLSE_CRYPTO; return -1; }
-    for (int i = 0; i < 32; i++) { seed[i] = tls_crand[i]; seed[32 + i] = tls_srand[i]; }
-    tls_prf(pms, 32, "master secret", seed, 64, master, 48);
-    for (int i = 0; i < 32; i++) { seed[i] = tls_srand[i]; seed[32 + i] = tls_crand[i]; }
-    tls_prf(master, 48, "key expansion", seed, 64, kb, 40);
-    aes_set_key(&tls_cw, kb); aes_set_key(&tls_sw, kb + 16);
-    for (int i = 0; i < 4; i++) { tls_civ[i] = kb[32 + i]; tls_siv[i] = kb[36 + i]; }
-    for (int i = 0; i < 32; i++) pms[i] = 0;
-    /* ---- ClientKeyExchange, ChangeCipherSpec, Finished ---- */
-    u8 cke[37];
-    cke[0] = 16; cke[1] = 0; cke[2] = 0; cke[3] = 33; cke[4] = 32;
-    for (int i = 0; i < 32; i++) cke[5 + i] = pub[i];
-    sha256_update(&tls_tr, cke, 37);
-    if (tls_send_plain_rec(22, cke, 37, 3) < 0) { tls_err = TLSE_TRANSPORT; return -1; }
-    static const u8 ccs[1] = {1};
-    if (tls_send_plain_rec(20, ccs, 1, 3) < 0) { tls_err = TLSE_TRANSPORT; return -1; }
-    u8 hash[32], fin[16];
-    { struct sha256 c = tls_tr; sha256_final(&c, hash); }
-    fin[0] = 20; fin[1] = 0; fin[2] = 0; fin[3] = 12;
-    tls_prf(master, 48, "client finished", hash, 32, fin + 4, 12);
-    sha256_update(&tls_tr, fin, 16);
-    if (tls_send_enc_rec(22, fin, 16) < 0) { tls_err = TLSE_TRANSPORT; return -1; }
-    tls_enc_w = 1;
-    /* ---- ChangeCipherSpec и Finished сервера ---- */
-    int type, plen; const u8 *pl;
-    if (tls_wait_record(&type, &pl, &plen, deadline) < 0) return -1;
-    if (type == 21) { tls_err = TLSE_ALERT; tls_alert = plen >= 2 ? pl[1] : 0; return -1; }
-    if (type != 20 || plen != 1 || pl[0] != 1) { tls_err = TLSE_PROTOCOL; return -1; }
-    tls_rpos += 5 + plen;
-    if (tls_wait_record(&type, &pl, &plen, deadline) < 0) return -1;
-    if (type == 21) { tls_err = TLSE_ALERT; tls_alert = plen >= 2 ? pl[1] : 0; return -1; }
-    if (type != 22) { tls_err = TLSE_PROTOCOL; return -1; }
-    int olen;
-    if (tls_decrypt(22, pl, plen, &olen) < 0) return -1;
-    tls_rpos += 5 + plen;
-    u8 want[12];
-    { struct sha256 c = tls_tr; sha256_final(&c, hash); }
-    tls_prf(master, 48, "server finished", hash, 32, want, 12);
-    if (olen != 16 || tls_rec[0] != 20 || tls_rec[3] != 12) { tls_err = TLSE_PROTOCOL; return -1; }
-    u8 diff = 0; for (int i = 0; i < 12; i++) diff |= want[i] ^ tls_rec[4 + i];
-    if (diff) { tls_err = TLSE_CRYPTO; return -1; }
-    tls_enc_r = 1; tls_up = 1;
-    for (int i = 0; i < 48; i++) master[i] = 0;
-    for (int i = 0; i < 32; i++) priv[i] = 0;
+    tls_hs_st = 1;
     return 0;
+}
+/* один неблокирующий шаг handshake: 0 - ждём данных, 1 - готово, -1 - ошибка */
+static int tls_hs_step(void) {
+    int pumped = 0;
+    for (;;) {
+        int type, plen; const u8 *pl;
+        int r = tls_peek_record(&type, &pl, &plen);
+        if (r < 0) { tls_err = TLSE_PROTOCOL; tls_hs_st = 0; return -1; }
+        if (r == 0) {
+            if (!pumped) { pumped = 1; tls_pump(); continue; }
+            if (tls_dead && tls_dead()) { tls_err = TLSE_TRANSPORT; tls_hs_st = 0; return -1; }
+            if ((int)(tls_ms() - tls_hs_deadline) > 0) { tls_err = TLSE_TRANSPORT; tls_hs_st = 0; return -1; }
+            return 0;
+        }
+        if (tls_hs_st == 1) {
+            if (type == 21) { tls_err = TLSE_ALERT; tls_alert = plen >= 2 ? pl[1] : 0; tls_hs_st = 0; return -1; }
+            if (type != 22) { tls_err = TLSE_PROTOCOL; tls_hs_st = 0; return -1; }
+            if (tls_hslen + plen > (int)sizeof tls_hs) { tls_err = TLSE_SIZE; tls_hs_st = 0; return -1; }
+            for (int i = 0; i < plen; i++) tls_hs[tls_hslen + i] = pl[i];
+            tls_hslen += plen;
+            tls_rpos += 5 + plen;
+            if (tls_hs_process() < 0) { tls_hs_st = 0; return -1; }
+            if (!tls_got_done) continue;
+            if (!tls_got_hello || !tls_got_kx) { tls_err = TLSE_PROTOCOL; tls_hs_st = 0; return -1; }
+            u8 pms[32], kb[40], seed[64];
+            x25519(pms, tls_hs_priv, tls_spub);
+            u8 nz = 0; for (int i = 0; i < 32; i++) nz |= pms[i];
+            if (!nz) { tls_err = TLSE_CRYPTO; tls_hs_st = 0; return -1; }
+            for (int i = 0; i < 32; i++) { seed[i] = tls_crand[i]; seed[32 + i] = tls_srand[i]; }
+            tls_prf(pms, 32, "master secret", seed, 64, tls_hs_master, 48);
+            for (int i = 0; i < 32; i++) { seed[i] = tls_srand[i]; seed[32 + i] = tls_crand[i]; }
+            tls_prf(tls_hs_master, 48, "key expansion", seed, 64, kb, 40);
+            aes_set_key(&tls_cw, kb); aes_set_key(&tls_sw, kb + 16);
+            for (int i = 0; i < 4; i++) { tls_civ[i] = kb[32 + i]; tls_siv[i] = kb[36 + i]; }
+            for (int i = 0; i < 32; i++) pms[i] = 0;
+            u8 cke[37];
+            cke[0] = 16; cke[1] = 0; cke[2] = 0; cke[3] = 33; cke[4] = 32;
+            for (int i = 0; i < 32; i++) cke[5 + i] = tls_hs_pub[i];
+            sha256_update(&tls_tr, cke, 37);
+            if (tls_send_plain_rec(22, cke, 37, 3) < 0) { tls_err = TLSE_TRANSPORT; tls_hs_st = 0; return -1; }
+            static const u8 ccs[1] = {1};
+            if (tls_send_plain_rec(20, ccs, 1, 3) < 0) { tls_err = TLSE_TRANSPORT; tls_hs_st = 0; return -1; }
+            u8 hash[32], fin[16];
+            { struct sha256 c = tls_tr; sha256_final(&c, hash); }
+            fin[0] = 20; fin[1] = 0; fin[2] = 0; fin[3] = 12;
+            tls_prf(tls_hs_master, 48, "client finished", hash, 32, fin + 4, 12);
+            sha256_update(&tls_tr, fin, 16);
+            if (tls_send_enc_rec(22, fin, 16) < 0) { tls_err = TLSE_TRANSPORT; tls_hs_st = 0; return -1; }
+            tls_enc_w = 1;
+            tls_hs_st = 2;
+            continue;
+        }
+        if (tls_hs_st == 2) {
+            if (type == 21) { tls_err = TLSE_ALERT; tls_alert = plen >= 2 ? pl[1] : 0; tls_hs_st = 0; return -1; }
+            if (type != 20 || plen != 1 || pl[0] != 1) { tls_err = TLSE_PROTOCOL; tls_hs_st = 0; return -1; }
+            tls_rpos += 5 + plen;
+            tls_hs_st = 3;
+            continue;
+        }
+        if (tls_hs_st == 3) {
+            if (type == 21) { tls_err = TLSE_ALERT; tls_alert = plen >= 2 ? pl[1] : 0; tls_hs_st = 0; return -1; }
+            if (type != 22) { tls_err = TLSE_PROTOCOL; tls_hs_st = 0; return -1; }
+            int olen;
+            if (tls_decrypt(22, pl, plen, &olen) < 0) { tls_hs_st = 0; return -1; }
+            tls_rpos += 5 + plen;
+            u8 hash[32], want[12];
+            { struct sha256 c = tls_tr; sha256_final(&c, hash); }
+            tls_prf(tls_hs_master, 48, "server finished", hash, 32, want, 12);
+            if (olen != 16 || tls_rec[0] != 20 || tls_rec[3] != 12) { tls_err = TLSE_PROTOCOL; tls_hs_st = 0; return -1; }
+            u8 diff = 0; for (int i = 0; i < 12; i++) diff |= want[i] ^ tls_rec[4 + i];
+            if (diff) { tls_err = TLSE_CRYPTO; tls_hs_st = 0; return -1; }
+            tls_enc_r = 1; tls_up = 1;
+            for (int i = 0; i < 48; i++) tls_hs_master[i] = 0;
+            for (int i = 0; i < 32; i++) tls_hs_priv[i] = 0;
+            tls_hs_st = 0;
+            return 1;
+        }
+        return -1;
+    }
+}
+static int tls_handshake(const char *host) {
+    if (tls_hs_begin(host) < 0) return -1;
+    for (;;) {
+        int r = tls_hs_step();
+        if (r > 0) return 0;
+        if (r < 0) return -1;
+    }
 }
 static int tls_send(const u8 *d, int len) {
     while (len > 0) {

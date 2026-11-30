@@ -13,7 +13,7 @@ return function(W)
     local b, t = W.mets(w)
     return w.cw + 2 * b, (w.shade and 0 or w.ch) + t + 2 * b
   end
-  function W.visible(w) return not w.icon and (w.desk == 0 or w.desk == W.desk) end
+  function W.visible(w) return w and not w.closed and not w.icon and (w.desk == 0 or w.desk == W.desk) end
   function W.frect(w) local fw, fh = W.fsize(w) return w.x, w.y, fw, fh end
   function W.dmg(w) local x, y, fw, fh = W.frect(w) W.damage(x - 40, y - 40, fw + 80, fh + 100) end   -- запас под тень
   local function relayer(w)
@@ -32,12 +32,23 @@ return function(W)
   end
   local function surfaces(w)
     local fw, fh = W.fsize(w)
-    if w.cs then gfx.free(w.cs) end
-    if w.fs then gfx.free(w.fs) end
+    if w.cs then gfx.free(w.cs) w.cs = nil end
+    if w.fs then gfx.free(w.fs) w.fs = nil end
     w.cs = gfx.surface(w.cw, w.ch)
-    w.fs = gfx.surface(fw, fh)
+    if not w.cs then collectgarbage() w.cs = gfx.surface(w.cw, w.ch) end
+    if w.cs then
+      w.fs = gfx.surface(fw, fh)
+      if not w.fs then collectgarbage() w.fs = gfx.surface(fw, fh) end
+    end
+    if not w.cs or not w.fs then
+      if w.cs then gfx.free(w.cs) w.cs = nil end
+      if w.fs then gfx.free(w.fs) w.fs = nil end
+      W.log("out of memory for window surfaces")
+      if os.perf_mark then os.perf_mark("wm:oom", 0, (w.class or "win") .. " " .. w.cw .. "x" .. w.ch) end
+      return false
+    end
     w.cdirty, w.fdirty = true, true
-    if not w.cs or not w.fs then W.log("out of memory for window surfaces") end
+    return true
   end
   W.surfaces = surfaces
   W.relayer = relayer
@@ -92,10 +103,13 @@ return function(W)
       else w.x, w.y = wx + (ww - fw) // 2, wy + (wh - fh) // 2 end
       w.x, w.y = U.clamp(w.x, 0, math.max(0, W.sw - fw)), U.clamp(w.y, wy, math.max(wy, W.sh - fh))
     end
-    surfaces(w)
+    if not surfaces(w) then return nil end
     relayer(w)
     if w.kind == "overlay" or w.kind == "dock" or w.kind == "desktop" then
-      if c.start then c:start(w) end
+      if c.start then
+        local ok, err = pcall(c.start, c, w)
+        if not ok then W.log((w.class or "app") .. " start: " .. tostring(err)) W.close(w) return nil end
+      end
       if w.kind == "overlay" then W.focus_win(w) end
     else
       if w.wantmax then W.maximize(w, true) end
@@ -109,12 +123,16 @@ return function(W)
     local old = W.focus
     if old == w then return end
     W.focus = w
-    if old then old.fdirty = true if old.c.focus then old.c:focus(false) end W.dmg(old) end
+    if old then
+      old.fdirty = true
+      if old.c and old.c.focus then local ok, e = pcall(old.c.focus, old.c, false) if not ok then W.log("focus: " .. tostring(e)) end end
+      W.dmg(old)
+    end
     if w then
       for i, v in ipairs(W.mru) do if v == w then table.remove(W.mru, i) break end end
       table.insert(W.mru, 1, w)
       w.fdirty = true
-      if w.c.focus then w.c:focus(true) end
+      if w.c and w.c.focus then local ok, e = pcall(w.c.focus, w.c, true) if not ok then W.log("focus: " .. tostring(e)) end end
       W.dmg(w)
     end
   end

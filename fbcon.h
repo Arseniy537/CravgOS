@@ -55,14 +55,21 @@ static void fbc_sync(void) {
 /* вызывается при старте ядра: включить пиксельный режим, если загрузчик его включил (fbinfo) */
 static void gfx_boot(void) {
     if (*(const u32 *)fbinfo != 0x31494246u || fbinfo[14] != 32) return;
-    vga = vga_mem;
-    for (int i = 0; i < W * H; i++) vga_mem[i] = (0x0E << 8) | ' ';
     u32 base = *(const u32 *)(fbinfo + 4), pitch = *(const u16 *)(fbinfo + 12);
     int w = *(const u16 *)(fbinfo + 8), h = *(const u16 *)(fbinfo + 10);
+    if (base < 0x100000u || w < 320 || h < 200 || w > 4096 || h > 4096 || pitch < (u32)w * 4u) return;
     u32 mb = mem_mib();
-    if (mb < 40) return;                               /* на поверхности нужно хотя бы около 20 МиБ после 16 МиБ ядра */
-    u32 avail = (mb - 17) * 1024u * 1024u;
-    if (avail > 96u * 1024u * 1024u) avail = 96u * 1024u * 1024u;
+    if (mb < 40) return;                               /* на поверхности нужно >= 16 МиБ после 16 МиБ ядра и запаса сверху */
+    u32 reserve = (mb <= 96u) ? 8u : 4u;
+    if (mb <= 16u + reserve) return;
+    u32 avail_mb = mb - 16u - reserve;
+    if (avail_mb < 16u) return;
+    if (avail_mb > 96u) avail_mb = 96u;
+    u32 avail = avail_mb * 1024u * 1024u;
+    u64 lfb_end = (u64)base + (u64)pitch * (u64)h;
+    if ((u64)base < (u64)0x1000000u + (u64)avail && lfb_end > (u64)0x1000000u) return;
+    vga = vga_mem;
+    for (int i = 0; i < W * H; i++) vga_mem[i] = (0x0E << 8) | ' ';
     int nz = 0;
     for (int i = 0; i < 4096; i++) { gx_font[i] = romfont[i]; if (romfont[i]) nz++; }
     gx_font_ok = nz > 200;
@@ -101,12 +108,13 @@ static void cmd_wm(char *args) {
         stas_update();
         stas_install("cravgwm");
     } else if (fs_resolve("/apps/cravgedit") < 0 || fs_resolve("/apps/cravgpaint") < 0 ||
-               fs_resolve("/apps/cravgweb") < 0 || fs_resolve("/apps/cravgconf") < 0 || fs_resolve("/apps/ct-tty") < 0) {
+               fs_resolve("/apps/cravgweb") < 0 || fs_resolve("/apps/cravgconf") < 0 ||
+               fs_resolve("/apps/cravgtask") < 0 || fs_resolve("/apps/ct-tty") < 0) {
         static const char *const pkgs[] = {
             "cravgwm", "cravgbar", "cravgbg", "cravgrun", "cravgterm",
-            "cravgfm", "cravgedit", "cravgpaint", "cravgweb", "cravgconf", "cwm-doc"
+            "cravgfm", "cravgedit", "cravgpaint", "cravgweb", "cravgconf", "cravgtask", "cwm-doc"
         };
-        puts("Upgrading WM packages to 0.9.2...\n");
+        puts("Upgrading WM packages to 0.9.3...\n");
         stas_update();
         for (unsigned i = 0; i < sizeof pkgs / sizeof pkgs[0]; i++) stas_install(pkgs[i]);
     }

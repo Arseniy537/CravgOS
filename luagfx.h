@@ -17,9 +17,30 @@
  * Цвета - целые 0xRRGGBB. Кнопки мыши: 1 левая, 2 правая, 4 средняя. */
 #ifndef LUAGFX_H
 #define LUAGFX_H
+#ifndef XBSS
+#define XBSS
+#endif
 enum { G_INIT = C_EXT, G_CLOSE, G_SIZE, G_SIZEOF, G_MEM, G_SURF, G_FREE, G_TARGET, G_CLIP, G_FILL, G_RAW, G_PX, G_TEXT, G_TEXTW,
        G_BLIT, G_SCALE, G_GRAD, G_ROUND, G_SHADOW, G_BMP, G_FLIP, G_POLL, G_MOUSE, G_SETMOUSE, G_MODS, G_SHOT, G_SUSPEND, O_EXEC,
-       W_OPEN, W_LINE, W_LINK };
+       O_PERF, O_PERF_FRAME, O_PERF_EV, O_PERF_MARK, O_PERF_DUMP, O_PERF_CLR,
+       W_OPEN, W_LINE, W_LINK, W_START, W_STEP, W_STOP, W_IMAGES };
+
+/* среда: ядро (или тест) определяет эти функции до подключения файла */
+#ifndef PERF_SERIAL_PUTS
+#define PERF_SERIAL_PUTS(s) do { (void)(s); } while (0)
+#endif
+#ifndef PERF_RAM_TOTAL_MIB
+#define PERF_RAM_TOTAL_MIB() 128u
+#endif
+#ifndef PERF_RAM_USED_KIB
+#define PERF_RAM_USED_KIB() 8192u
+#endif
+#ifndef PERF_FS_SYNC
+#define PERF_FS_SYNC() fs_sync()
+#endif
+#ifndef PERF_WEB_STATE
+#define PERF_WEB_STATE() "idle"
+#endif
 
 /* среда: ядро (или тест) определяет эти функции до подключения файла */
 #ifndef GX_KBD_PENDING
@@ -83,6 +104,160 @@ static void gx_closeall(void) {                                 /* освобо�
     gx_target(0);
     if (gx_wm) { gx_wm = 0; GX_RELEASE_HOOK(); }
 }
+/* ---------- Телеметрия производительности и трассировщик пиков ---------- */
+#define PERF_MAX_EV 48
+#define PERF_SPIKE_MS 35u
+struct perf_ev {
+    u32 t_ms, dur_ms;
+    int dlua_kib, dgfx_kib;
+    char tag[24], detail[72];
+};
+static struct perf_ev pf_ev[PERF_MAX_EV] XBSS;
+static int pf_head, pf_cnt;
+static u32 pf_fps, pf_fps_cnt, pf_fps_t0;
+static u32 pf_frame_ms, pf_poll_ms, pf_tick_ms, pf_render_ms, pf_flip_ms;
+static u32 pf_peak_frame_ms, pf_spike_cnt;
+static u32 pf_last_lua_kib, pf_last_gfx_kib;
+static int pf_wm_fps;
+static char pf_log_buf[6144] XBSS;
+
+static void pf_scpy(char *d, int max, const char *s) {
+    int i = 0;
+    if (s) while (s[i] && i < max - 1) { char c = s[i]; d[i] = (c == '\n' || c == '\r') ? ' ' : c; i++; }
+    d[i] = 0;
+}
+static void pf_apnd(char *d, int *n, int max, const char *s) {
+    if (!s) return;
+    while (*s && *n < max - 1) d[(*n)++] = *s++;
+    d[*n] = 0;
+}
+static void pf_apnd_u(char *d, int *n, int max, u32 v) {
+    char t[12]; int i = 0;
+    if (!v) t[i++] = '0';
+    while (v) { t[i++] = (char)('0' + v % 10); v /= 10; }
+    while (i && *n < max - 1) d[(*n)++] = t[--i];
+    d[*n] = 0;
+}
+static void pf_apnd_i(char *d, int *n, int max, int v) {
+    if (v < 0) { if (*n < max - 1) d[(*n)++] = '-'; pf_apnd_u(d, n, max, (u32)(-v)); }
+    else pf_apnd_u(d, n, max, (u32)v);
+}
+static void pf_mem_kib(u32 *lu, u32 *lf, u32 *lfl, u32 *lt, u32 *gu, u32 *gtot, u32 *gf) {
+    u32 ub = 0, flb = 0;
+    lua_heap_stats(&ub, &flb);
+    *lu = ub / 1024u;
+    *lfl = flb / 1024u;
+    *lt = lua_top / 1024u;
+    *lf = (LUA_HEAP_SIZE > ub ? LUA_HEAP_SIZE - ub : 0u) / 1024u;
+    u32 gfb = gx_free_bytes();
+    *gtot = gx_memsz / 1024u;
+    *gf = gfb / 1024u;
+    *gu = (gx_memsz >= gfb ? gx_memsz - gfb : 0u) / 1024u;
+}
+static void perf_mark_c(const char *tag, u32 dur_ms, const char *detail, int emit_serial) {
+    u32 lu, lf, lfl, lt, gu, gtot, gf;
+    pf_mem_kib(&lu, &lf, &lfl, &lt, &gu, &gtot, &gf);
+    int dlua = (int)lu - (int)pf_last_lua_kib;
+    int dgfx = (int)gu - (int)pf_last_gfx_kib;
+    pf_last_lua_kib = lu; pf_last_gfx_kib = gu;
+    int idx = (pf_head + pf_cnt) % PERF_MAX_EV;
+    if (pf_cnt < PERF_MAX_EV) pf_cnt++; else pf_head = (pf_head + 1) % PERF_MAX_EV;
+    struct perf_ev *e = &pf_ev[idx];
+    e->t_ms = now_ms(); e->dur_ms = dur_ms;
+    e->dlua_kib = dlua; e->dgfx_kib = dgfx;
+    pf_scpy(e->tag, sizeof e->tag, tag && *tag ? tag : "mark");
+    pf_scpy(e->detail, sizeof e->detail, detail ? detail : "");
+    if (dur_ms > pf_peak_frame_ms && tag && tag[0] == 'w' && tag[1] == 'm') pf_peak_frame_ms = dur_ms;
+    if (dur_ms >= PERF_SPIKE_MS || dlua >= 128 || dlua <= -128 || dgfx >= 512 || dgfx <= -512) {
+        pf_spike_cnt++;
+        if (emit_serial) {
+            char line[200]; int n = 0; line[0] = 0;
+            pf_apnd(line, &n, sizeof line, "SPIKE t="); pf_apnd_u(line, &n, sizeof line, e->t_ms);
+            pf_apnd(line, &n, sizeof line, " dur="); pf_apnd_u(line, &n, sizeof line, dur_ms);
+            pf_apnd(line, &n, sizeof line, " tag="); pf_apnd(line, &n, sizeof line, e->tag);
+            pf_apnd(line, &n, sizeof line, " dlua="); pf_apnd_i(line, &n, sizeof line, dlua); pf_apnd(line, &n, sizeof line, "K");
+            pf_apnd(line, &n, sizeof line, " dgfx="); pf_apnd_i(line, &n, sizeof line, dgfx); pf_apnd(line, &n, sizeof line, "K");
+            if (e->detail[0]) { pf_apnd(line, &n, sizeof line, " detail="); pf_apnd(line, &n, sizeof line, e->detail); }
+            pf_apnd(line, &n, sizeof line, "\n");
+            PERF_SERIAL_PUTS(line);
+        }
+    }
+}
+static void perf_gc_hook(u32 dt) {
+    if (dt >= PERF_SPIKE_MS) perf_mark_c("lua:gc", dt, "mark-sweep", 1);
+}
+static void perf_fps_tick(void) {
+    u32 now = now_ms();
+    pf_fps_cnt++;
+    if (!pf_fps_t0) pf_fps_t0 = now;
+    if (now - pf_fps_t0 >= 1000u) {
+        u32 el = now - pf_fps_t0;
+        pf_fps = (pf_fps_cnt * 1000u) / (el ? el : 1u);
+        pf_fps_cnt = 0; pf_fps_t0 = now;
+    }
+}
+static int perf_format_dump(char *out, int max) {
+    u32 lu, lf, lfl, lt, gu, gtot, gf;
+    pf_mem_kib(&lu, &lf, &lfl, &lt, &gu, &gtot, &gf);
+    int nf = 0, nd = 0, nb = 0;
+    fs_usage(&nf, &nd, &nb);
+    int n = 0; out[0] = 0;
+    pf_apnd(out, &n, max, "PERF t="); pf_apnd_u(out, &n, max, now_ms());
+    pf_apnd(out, &n, max, " fps="); pf_apnd_u(out, &n, max, pf_fps);
+    pf_apnd(out, &n, max, " frame="); pf_apnd_u(out, &n, max, pf_frame_ms);
+    pf_apnd(out, &n, max, " peak="); pf_apnd_u(out, &n, max, pf_peak_frame_ms);
+    pf_apnd(out, &n, max, " poll="); pf_apnd_u(out, &n, max, pf_poll_ms);
+    pf_apnd(out, &n, max, " tick="); pf_apnd_u(out, &n, max, pf_tick_ms);
+    pf_apnd(out, &n, max, " render="); pf_apnd_u(out, &n, max, pf_render_ms);
+    pf_apnd(out, &n, max, " flip="); pf_apnd_u(out, &n, max, pf_flip_ms);
+    pf_apnd(out, &n, max, " spikes="); pf_apnd_u(out, &n, max, pf_spike_cnt);
+    pf_apnd(out, &n, max, "\nMEM ram="); pf_apnd_u(out, &n, max, PERF_RAM_USED_KIB());
+    pf_apnd(out, &n, max, "K/"); pf_apnd_u(out, &n, max, PERF_RAM_TOTAL_MIB());
+    pf_apnd(out, &n, max, "M lua="); pf_apnd_u(out, &n, max, lu);
+    pf_apnd(out, &n, max, "/"); pf_apnd_u(out, &n, max, LUA_HEAP_SIZE / 1024u);
+    pf_apnd(out, &n, max, "K(top="); pf_apnd_u(out, &n, max, lt);
+    pf_apnd(out, &n, max, "K,free="); pf_apnd_u(out, &n, max, lf);
+    pf_apnd(out, &n, max, "K,gc="); pf_apnd_u(out, &n, max, gc_count);
+    pf_apnd(out, &n, max, ",gc_ms="); pf_apnd_u(out, &n, max, gc_total_ms);
+    pf_apnd(out, &n, max, "/"); pf_apnd_u(out, &n, max, gc_max_ms);
+    pf_apnd(out, &n, max, ") gfx="); pf_apnd_u(out, &n, max, gu);
+    pf_apnd(out, &n, max, "/"); pf_apnd_u(out, &n, max, gtot);
+    pf_apnd(out, &n, max, "K(slots="); pf_apnd_u(out, &n, max, (u32)gx_used_slots());
+    pf_apnd(out, &n, max, "/"); pf_apnd_u(out, &n, max, GFX_MAXS);
+    pf_apnd(out, &n, max, ") fs="); pf_apnd_u(out, &n, max, (u32)(nf + nd));
+    pf_apnd(out, &n, max, "/"); pf_apnd_u(out, &n, max, FS_MAXN);
+    pf_apnd(out, &n, max, "("); pf_apnd_u(out, &n, max, (u32)nb);
+    pf_apnd(out, &n, max, "B) web="); pf_apnd(out, &n, max, PERF_WEB_STATE());
+    pf_apnd(out, &n, max, "\n");
+    for (int i = 0; i < pf_cnt && n < max - 160; i++) {
+        const struct perf_ev *e = &pf_ev[(pf_head + i) % PERF_MAX_EV];
+        pf_apnd(out, &n, max, "SPIKE t="); pf_apnd_u(out, &n, max, e->t_ms);
+        pf_apnd(out, &n, max, " dur="); pf_apnd_u(out, &n, max, e->dur_ms);
+        pf_apnd(out, &n, max, " tag="); pf_apnd(out, &n, max, e->tag);
+        pf_apnd(out, &n, max, " dlua="); pf_apnd_i(out, &n, max, e->dlua_kib); pf_apnd(out, &n, max, "K");
+        pf_apnd(out, &n, max, " dgfx="); pf_apnd_i(out, &n, max, e->dgfx_kib); pf_apnd(out, &n, max, "K");
+        if (e->detail[0]) { pf_apnd(out, &n, max, " detail="); pf_apnd(out, &n, max, e->detail); }
+        pf_apnd(out, &n, max, "\n");
+    }
+    return n;
+}
+static int perf_dump_c(int to_fs, int to_serial) {
+    int n = perf_format_dump(pf_log_buf, (int)sizeof pf_log_buf);
+    if (to_serial) PERF_SERIAL_PUTS(pf_log_buf);
+    if (to_fs) {
+        if (fs_resolve("/home") < 0) fs_create("/home", 1);
+        int fi = fs_resolve("/home/perf.log");
+        if (fi < 0) fi = fs_create("/home/perf.log", 0);
+        if (fi < 0 || fsn[fi].dir) return -1;
+        fs_write(fi, pf_log_buf, n, 0);
+        PERF_FS_SYNC();
+    }
+    return n;
+}
+static void perf_clear_c(void) {
+    pf_head = 0; pf_cnt = 0; pf_peak_frame_ms = 0; pf_spike_cnt = 0; gc_max_ms = 0;
+}
+
 #ifdef LUA_WEB
 static int lua_web_abort(void) {
     if (!gx_wm) return key_poll() == 27;
@@ -115,6 +290,95 @@ static int lua_ext(int id, struct lval *a, int n) {
         if (m < 0) { L.rv[0] = LNIL; L.rv[1] = lcstr_v("command is not allowed here"); return 2; }
         return ret1(lstr_v(buf, (u32)m));
     }
+    if (id == O_PERF) {
+        u32 lu, lf, lfl, lt, gu, gtot, gf;
+        pf_mem_kib(&lu, &lf, &lfl, &lt, &gu, &gtot, &gf);
+        int nf = 0, nd = 0, nb = 0; fs_usage(&nf, &nd, &nb);
+        u32 rtot = PERF_RAM_TOTAL_MIB(), rused = PERF_RAM_USED_KIB();
+        struct ltab *t = lnewtab();
+        lsetfield(t, "ms", lint_v((lint)now_ms()));
+        lsetfield(t, "fps", lint_v((lint)pf_fps));
+        lsetfield(t, "frame_ms", lint_v((lint)pf_frame_ms));
+        lsetfield(t, "poll_ms", lint_v((lint)pf_poll_ms));
+        lsetfield(t, "tick_ms", lint_v((lint)pf_tick_ms));
+        lsetfield(t, "render_ms", lint_v((lint)pf_render_ms));
+        lsetfield(t, "flip_ms", lint_v((lint)pf_flip_ms));
+        lsetfield(t, "gc_ms", lint_v((lint)gc_last_ms));
+        lsetfield(t, "peak_frame_ms", lint_v((lint)pf_peak_frame_ms));
+        lsetfield(t, "peak_gc_ms", lint_v((lint)gc_max_ms));
+        lsetfield(t, "spike_count", lint_v((lint)pf_spike_cnt));
+        lsetfield(t, "lua_used", lint_v((lint)lu));
+        lsetfield(t, "lua_max", lint_v((lint)(LUA_HEAP_SIZE / 1024u)));
+        lsetfield(t, "lua_free", lint_v((lint)lf));
+        lsetfield(t, "lua_freelist", lint_v((lint)lfl));
+        lsetfield(t, "lua_top", lint_v((lint)lt));
+        lsetfield(t, "gc_count", lint_v((lint)gc_count));
+        lsetfield(t, "gc_total_ms", lint_v((lint)gc_total_ms));
+        lsetfield(t, "gc_max_ms", lint_v((lint)gc_max_ms));
+        lsetfield(t, "gfx_used", lint_v((lint)gu));
+        lsetfield(t, "gfx_total", lint_v((lint)gtot));
+        lsetfield(t, "gfx_free", lint_v((lint)gf));
+        lsetfield(t, "gfx_slots", lint_v((lint)gx_used_slots()));
+        lsetfield(t, "gfx_maxs", lint_v((lint)GFX_MAXS));
+        lsetfield(t, "ram_total_mib", lint_v((lint)rtot));
+        lsetfield(t, "ram_kib", lint_v((lint)(rtot * 1024u)));
+        lsetfield(t, "ram_used_kib", lint_v((lint)rused));
+        lsetfield(t, "kernel_kib", lint_v((lint)rused));
+        lsetfield(t, "fs_files", lint_v((lint)nf));
+        lsetfield(t, "fs_dirs", lint_v((lint)nd));
+        lsetfield(t, "fs_nodes", lint_v((lint)(nf + nd)));
+        lsetfield(t, "fs_max_files", lint_v((lint)FS_MAXN));
+        lsetfield(t, "fs_bytes", lint_v((lint)nb));
+        lsetfield(t, "web_state", lcstr_v(PERF_WEB_STATE()));
+        return ret1(ltab_v(t));
+    }
+    if (id == O_PERF_FRAME) {
+        lint fm = arg_io(a, n, 0, 0), pm = arg_io(a, n, 1, 0), tm = arg_io(a, n, 2, 0), rm = arg_io(a, n, 3, 0);
+        if (L.err) return 0;
+        pf_frame_ms = fm < 0 ? 0 : (u32)fm;
+        pf_poll_ms = pm < 0 ? 0 : (u32)pm;
+        pf_tick_ms = tm < 0 ? 0 : (u32)tm;
+        pf_render_ms = rm < 0 ? 0 : (u32)rm;
+        if (n > 4 && a[4].t != LT_NIL) { lint flm; if (!arg_i(a, n, 4, &flm)) return 0; pf_flip_ms = flm < 0 ? 0 : (u32)flm; }
+        if (pf_frame_ms > pf_peak_frame_ms) pf_peak_frame_ms = pf_frame_ms;
+        pf_wm_fps = 1;
+        perf_fps_tick();
+        if (pf_frame_ms >= PERF_SPIKE_MS) perf_mark_c("wm:frame", pf_frame_ms, "frame loop", 1);
+        return 0;
+    }
+    if (id == O_PERF_EV) {
+        struct ltab *t = lnewtab();
+        for (int i = 0; i < pf_cnt && !L.err; i++) {
+            const struct perf_ev *e = &pf_ev[(pf_head + i) % PERF_MAX_EV];
+            struct ltab *et = lnewtab();
+            lsetfield(et, "t", lint_v((lint)e->t_ms));
+            lsetfield(et, "dur", lint_v((lint)e->dur_ms));
+            lsetfield(et, "tag", lcstr_v(e->tag));
+            lsetfield(et, "dlua", lint_v((lint)e->dlua_kib));
+            lsetfield(et, "dgfx", lint_v((lint)e->dgfx_kib));
+            lsetfield(et, "detail", lcstr_v(e->detail));
+            lrawset(t, lint_v((lint)(i + 1)), ltab_v(et));
+        }
+        return ret1(ltab_v(t));
+    }
+    if (id == O_PERF_MARK) {
+        const char *tag; u32 tl; lint dur;
+        if (!arg_s(a, n, 0, &tag, &tl) || !arg_i(a, n, 1, &dur)) return 0;
+        const char *det = ""; u32 dl = 0;
+        if (n > 2 && a[2].t != LT_NIL && !arg_s(a, n, 2, &det, &dl)) return 0;
+        perf_mark_c(tag, dur < 0 ? 0 : (u32)dur, det, 1);
+        return 0;
+    }
+    if (id == O_PERF_DUMP) {
+        int to_ser = (n == 0 || a[0].t == LT_NIL) ? 1 : ltruthy(a[0]);
+        int m = perf_dump_c(1, to_ser);
+        if (m < 0) {
+            int ln = perf_format_dump(pf_log_buf, (int)sizeof pf_log_buf);
+            L.rv[0] = lstr_v(pf_log_buf, (u32)ln); L.rv[1] = lcstr_v("cannot write /home/perf.log"); return 2;
+        }
+        return ret1(lstr_v(pf_log_buf, (u32)m));
+    }
+    if (id == O_PERF_CLR) { perf_clear_c(); return ret1(lbool_v(1)); }
 #ifdef LUA_WEB
     if (id == W_OPEN) {
         const char *u = ""; u32 ul = 0;
@@ -165,6 +429,55 @@ static int lua_ext(int id, struct lval *a, int n) {
         char u[256];
         if (!web_c_link((int)x, u, (int)sizeof u)) return ret1(LNIL);
         return ret1(lcstr_v(u));
+    }
+    if (id == W_START) {
+        const char *u = ""; u32 ul = 0;
+        if (n > 0 && a[0].t != LT_NIL && !arg_s(a, n, 0, &u, &ul)) return 0;
+        char err[160]; err[0] = 0;
+        int ok = web_c_start(u, err, (int)sizeof err);
+        if (ok) return ret1(lbool_v(1));
+        L.rv[0] = lbool_v(0); L.rv[1] = lcstr_v(err); return 2;
+    }
+    if (id == W_STEP) {
+        char det[160], furl[256], title[80], err[160];
+        int nl = 0, nlk = 0;
+        const char *st = web_c_step(det, (int)sizeof det, furl, (int)sizeof furl, title, (int)sizeof title, &nl, &nlk, err, (int)sizeof err);
+        if (st[0] == 'd' && st[1] == 'o') {
+            L.rv[0] = lcstr_v("done");
+            L.rv[1] = lcstr_v(furl);
+            L.rv[2] = lcstr_v(title);
+            L.rv[3] = lint_v(nl);
+            L.rv[4] = lint_v(nlk);
+            return 5;
+        }
+        if (st[0] == 'e') {
+            L.rv[0] = lcstr_v("error");
+            L.rv[1] = lcstr_v(err);
+            return 2;
+        }
+        L.rv[0] = lcstr_v(st);
+        L.rv[1] = lcstr_v(det);
+        return 2;
+    }
+    if (id == W_STOP) { web_c_stop(); return ret1(lbool_v(1)); }
+    if (id == W_IMAGES) {
+        struct ltab *t = lnewtab();
+        int cnt = web_c_img_count();
+        for (int i = 0; i < cnt && !L.err; i++) {
+            int line = 0, rows = 1, lk = 0, surf = 0, iw = 0, ih = 0;
+            char alt[40]; alt[0] = 0;
+            web_c_img_info(i, &line, &rows, alt, (int)sizeof alt, &lk, &surf, &iw, &ih);
+            struct ltab *it = lnewtab();
+            lsetfield(it, "line", lint_v((lint)(line + 1)));
+            lsetfield(it, "rows", lint_v((lint)rows));
+            lsetfield(it, "alt", lcstr_v(alt));
+            lsetfield(it, "lk", lint_v((lint)lk));
+            lsetfield(it, "w", lint_v((lint)iw));
+            lsetfield(it, "h", lint_v((lint)ih));
+            if (surf > 0) lsetfield(it, "surf", lint_v((lint)surf));
+            lrawset(t, lint_v((lint)(i + 1)), ltab_v(it));
+        }
+        return ret1(ltab_v(t));
     }
 #endif
     if (id == G_INIT) {
@@ -256,8 +569,13 @@ static int lua_ext(int id, struct lval *a, int n) {
         return ret1(lint_v(s));
     }
     case G_FLIP: {
+        u32 ft0 = now_ms();
         if (n >= 4) { if (!arg_i(a, n, 0, &x) || !arg_i(a, n, 1, &y) || !arg_i(a, n, 2, &w) || !arg_i(a, n, 3, &h)) return 0; gx_flip((int)x, (int)y, (int)(x + w), (int)(y + h)); }
         else gx_flip_dirty();
+        u32 fdt = now_ms() - ft0;
+        pf_flip_ms = fdt;
+        if (!pf_wm_fps) perf_fps_tick();
+        if (fdt >= PERF_SPIKE_MS) perf_mark_c("gfx:flip", fdt, "lfb flip", 1);
         return 0;
     }
     case G_POLL: {
@@ -293,8 +611,11 @@ static void lua_ext_init(void) {
         {"gfx","text",G_TEXT},{"gfx","textw",G_TEXTW},{"gfx","blit",G_BLIT},{"gfx","scale",G_SCALE},{"gfx","grad",G_GRAD},{"gfx","round",G_ROUND},
         {"gfx","shadow",G_SHADOW},{"gfx","bmp",G_BMP},{"gfx","flip",G_FLIP},{"gfx","poll",G_POLL},{"gfx","mouse",G_MOUSE},{"gfx","setmouse",G_SETMOUSE},
         {"gfx","mods",G_MODS},{"gfx","shot",G_SHOT},{"gfx","suspend",G_SUSPEND},{"os","exec",O_EXEC},
+        {"os","perf",O_PERF},{"os","perf_frame",O_PERF_FRAME},{"os","perf_events",O_PERF_EV},
+        {"os","perf_mark",O_PERF_MARK},{"os","perf_dump",O_PERF_DUMP},{"os","perf_clear",O_PERF_CLR},{"os","perf_reset",O_PERF_CLR},
 #ifdef LUA_WEB
         {"web","open",W_OPEN},{"web","line",W_LINE},{"web","link",W_LINK},
+        {"web","start",W_START},{"web","step",W_STEP},{"web","stop",W_STOP},{"web","images",W_IMAGES},
 #endif
     };
     for (unsigned i = 0; i < sizeof xr / sizeof xr[0]; i++) lua_regfn(xr[i].lib, xr[i].name, xr[i].id);

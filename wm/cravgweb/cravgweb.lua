@@ -9,7 +9,7 @@ function M.new(W, args)
     title = "cravgweb", class = "cravgweb",
     w = math.min(720, W.sw - 32), h = math.min(500, W.sh - 48), minw = 360, minh = 220,
     url = "about:start", pg_title = "Start", home = "about:start",
-    lines = {}, links = {}, hist = {}, top = 0, sc = 1,
+    lines = {}, links = {}, imgs = {}, hist = {}, top = 0, sc = 1,
     inp = UI.input("about:start"), url_focus = false, bmk_open = false,
     bmk = {}, hlink = nil, hurl = nil, msg = "ready", bhits = {}, uhit = nil
   }
@@ -17,13 +17,16 @@ function M.new(W, args)
   c.G = {TH = TH, BH = BH, SB = SB, PAD = PAD}
   local function vrows(h) return math.max(1, (h - TH - BH - 8) // (16 * c.sc)) end
   local function stitle()
-    c.title = (c.pg_title ~= "" and c.pg_title or c.url) .. " - cravgweb"
+    local p = c.loading and "Loading " or ""
+    c.title = p .. (c.pg_title ~= "" and c.pg_title or c.url) .. " - cravgweb"
     if c.win then c.win.title = c.title c.win.fdirty = true end
   end
   local N = dofile("/apps/cw-nav")(W, c, UI, vrows, stitle)
+  local D = dofile("/apps/cw-draw")(W, c, UI, N, vrows)
   function c:reload() N.reload() end
   function c:go(u, nh, rt) N.go(u, nh, rt) end
   function c:back() N.back() end
+  function c:close() if self.loading and web and web.stop then pcall(web.stop) end N.free_imgs() end
   function c:apply(a)
     a = U.trim(a or "")
     if self.win then if self.win.icon then W.restore(self.win) else W.raise(self.win) W.focus_win(self.win) end end
@@ -40,77 +43,15 @@ function M.new(W, args)
 
   function c:resize(w, h) self.w, self.h = w, h self.top = U.clamp(self.top, 0, math.max(0, #self.lines - vrows(h))) end
   function c:tick()
-    if not self.url_focus then return false end
-    local b = (os.ms() // 500) % 2
-    if b ~= self.blink then self.blink = b return true end
+    local chg = false
+    if self.loading and N.step() then chg = true end
+    if self.url_focus then
+      local b = (os.ms() // 500) % 2
+      if b ~= self.blink then self.blink, chg = b, true end
+    end
+    return chg
   end
-
-  function c:draw(s, w, h)
-    gfx.fill(0, 0, w, h, self.bg)
-    gfx.fill(0, 0, w, TH, self.barbg)
-    local bx = 4 self.bhits = {}
-    for _, b in ipairs(LBTNS) do
-      local bw = #b[1] * 8 + 10
-      gfx.fill(bx, 4, bw, 20, (b[1] == "Bmk" and self.bmk_open) and self.acc or 0x32394e)
-      gfx.text(bx + 5, 6, b[1], self.fg)
-      self.bhits[#self.bhits + 1] = {bx, bw, b[2]}
-      if b[1] == "Bmk" then self.bmk_x = bx end
-      bx = bx + bw + 4
-    end
-    local gw, gx = 30, w - 34
-    gfx.fill(gx, 4, gw, 20, self.acc)
-    gfx.text(gx + 7, 6, "Go", 0xffffff)
-    self.bhits[#self.bhits + 1] = {gx, gw, function() N.go(self.inp.t) end}
-    local ux, uw = bx, math.max(40, gx - bx - 4)
-    self.uhit = {ux, uw}
-    UI.box(ux, 4, uw, 20, 0x10131a, self.url_focus and self.acc or 0x3b4258)
-    UI.draw_input(self.inp, ux + 4, 6, uw - 8, self.fg, 1, self.acc)
-
-    local sc, lh, cw, rows = self.sc, 16 * self.sc, 8 * self.sc, vrows(h)
-    gfx.clip(0, TH, w - SB, h - TH - BH)
-    for r = 1, rows do
-      local ln = self.lines[self.top + r]
-      if ln then
-        local px, py = PAD, TH + 4 + (r - 1) * lh
-        for _, seg in ipairs(ln) do
-          local txt = seg.t or ""
-          if txt ~= "" then
-            local tw = #txt * cw
-            local hov = seg.lk and seg.lk > 0 and seg.lk == self.hlink
-            if hov then gfx.fill(px, py, tw, lh, self.acc, 110) end
-            gfx.text(px, py, txt, hov and 0xffffff or N.color(seg), sc)
-            if seg.lk and seg.lk > 0 then gfx.fill(px, py + lh - sc, tw, sc, hov and 0xffffff or self.c_lk) end
-            px = px + tw
-          end
-        end
-      end
-    end
-    gfx.clip()
-
-    local eh = h - TH - BH
-    gfx.fill(w - SB, TH, SB, eh, self.barbg)
-    if #self.lines > rows then
-      local sh = math.max(16, eh * rows // #self.lines)
-      gfx.fill(w - SB + 2, TH + (eh - sh) * self.top // math.max(1, #self.lines - rows), SB - 4, sh, self.acc)
-    end
-
-    if self.bmk_open then
-      local bw, bh = math.min(280, w - 16), math.min(#self.bmk * 22 + 8, eh - 8)
-      local bx0, by0 = U.clamp(self.bmk_x or 40, 4, w - bw - SB - 4), TH + 2
-      UI.box(bx0, by0, bw, bh, self.barbg, self.acc)
-      self.bmk_rect = {bx0, by0, bw, bh}
-      for i, bm in ipairs(self.bmk) do
-        local ry = by0 + 4 + (i - 1) * 22
-        if ry + 20 > by0 + bh then break end
-        if self.bmk_hov == i then gfx.fill(bx0 + 2, ry, bw - 4, 20, self.acc) end
-        gfx.text(bx0 + 8, ry + 2, U.fit(bm.name, bw - 16), self.fg)
-      end
-    end
-
-    gfx.fill(0, h - BH, w, BH, self.barbg)
-    local st = self.hurl or (self.pg_title .. " [" .. (self.top + 1) .. "/" .. math.max(1, #self.lines) .. "] " .. self.msg)
-    gfx.text(6, h - BH + 3, U.fit(st, w - 12), self.hurl and self.c_lk or self.fg)
-  end
+  function c:draw(s, w, h) D.draw(s, w, h, LBTNS) end
 
   function c:key(k, m, ev)
     m = m or 0
@@ -124,6 +65,7 @@ function M.new(W, args)
     if k == 27 then
       if self.bmk_open then self.bmk_open = false return true end
       if self.url_focus then self.url_focus = false return true end
+      if self.loading then N.stop() return true end
       return false
     end
     if self.url_focus then

@@ -17,6 +17,32 @@ static void cpuid(u32 leaf, u32 *a, u32 *b, u32 *c, u32 *d) {
     __asm__ volatile("cpuid":"=a"(*a),"=b"(*b),"=c"(*c),"=d"(*d):"a"(leaf),"c"(0));
 }
 
+static int serial_ok;
+static void serial_init(void) {
+    if (inb(0x3FD) == 0xFF) { serial_ok = 0; return; }
+    outb(0x3F9, 0x00);
+    outb(0x3FB, 0x80);
+    outb(0x3F8, 0x01);
+    outb(0x3F9, 0x00);
+    outb(0x3FB, 0x03);
+    outb(0x3FA, 0xC7);
+    outb(0x3FC, 0x03);
+    serial_ok = (inb(0x3FD) != 0xFF);
+}
+static void serial_putc(char c) {
+    if (!serial_ok) return;
+    if (c == '\n') serial_putc('\r');
+    for (int i = 0; i < 512; i++) {
+        u8 lsr = inb(0x3FD);
+        if (lsr == 0xFF) { serial_ok = 0; return; }
+        if (lsr & 0x20) { outb(0x3F8, (u8)c); return; }
+    }
+}
+static void serial_puts(const char *s) {
+    if (!serial_ok || !s) return;
+    while (*s) serial_putc(*s++);
+}
+
 #define XBSS __attribute__((section(".bss.xbig")))
 static int gx_ok, gx_wm, gx_w, gx_h;
 static int fbc_force;
@@ -700,9 +726,10 @@ static void cpu_name(char *out) {      /* out: минимум 49 байт, вы�
     }
 }
 static u32 mem_mib(void) {
-    u32 ext = cmos(0x30) | (cmos(0x31) << 8);   /* КБ выше 1 МБ (до 16 МБ) */
+    u32 ext = cmos(0x30) | (cmos(0x31) << 8);   /* КБ выше 1 МБ (VirtualBox может писать сюда до 63 МБ!) */
     u32 hi  = cmos(0x34) | (cmos(0x35) << 8);   /* блоки по 64 КБ выше 16 МБ */
-    return 1 + ext / 1024 + hi / 16;
+    if (hi > 0) return 16u + hi / 16u;
+    return 1u + ext / 1024u;
 }
 extern char _start16[], __bss_start[], __bss_end[], __bigbss_start[], __bigbss_end[];   /*SYMS*/
 static u32 ram_used_kib(void) {      /* статический след ядра: образ + .bss + большие буферы */
@@ -782,12 +809,12 @@ static void fetch(void) {
         " +--------+ ",
         " | CRAVG  | ",
         " |  OS    | ",
-        " | 0.9.2  | ",
+        " | 0.9.3  | ",
         " +--------+ ",
         "            "
     };
     char f_logo[16] = "cravgos";
-    char f_os[48] = "Cravgos 0.9.2 x86_64";
+    char f_os[48] = "Cravgos 0.9.3 x86_64";
     char f_show[128] = "os,kernel,uptime,shell,display,cpu,memory,network,files,palette";
     u8 logoc = th->path, keyc = th->path, titlec = th->user, valc = th->base;
     int fi = fs_resolve("/etc/cravgwm/fetch.xml");
@@ -2718,7 +2745,7 @@ static void cmd_gui(void) {
 
             /* Top Taskbar */
             fill_rect(0, 0, W, 1, th->title);
-            put_clip(1, 0, "[CravgOS 0.9.2 Desktop]", 24, th->sel);
+            put_clip(1, 0, "[CravgOS 0.9.3 Desktop]", 24, th->sel);
             put_clip(27, 0, "1:Files  2:Web  3:Theme  4:Exit", 35, th->title);
             put_clip(W - 9, 0, kbd_ru ? "[RU] " : "[EN] ", 5, th->mark);
             put_clip(W - 4, 0, "[X]", 3, th->mark);
@@ -2732,7 +2759,7 @@ static void cmd_gui(void) {
             /* Main Active Window */
             if (active_win) {
                 fill_rect(win_x + 2, win_y + 1, win_w, win_h, 0x08);
-                dlg_frame(win_x, win_y, win_w, win_h, "CravgOS Desktop Manager v0.9.2");
+                dlg_frame(win_x, win_y, win_w, win_h, "CravgOS Desktop Manager v0.9.3");
                 put_str_at(win_x + win_w - 4, win_y, "[X]", th->dlg);
 
                 put_clip(win_x + 3, win_y + 2, "Architecture: x86_64 Long Mode (BIOS / UEFI / GRUB)", win_w - 6, th->dlg);
@@ -3028,7 +3055,7 @@ static void setup_wizard(void) {
     clear();
     int bx = 6, by = 2, bw = 68, bh = 20;
     draw_box(bx, by, bw, bh, th->frame, 1);
-    put_str_at(bx + 18, by + 1, "CRAVGOS 0.9.2 FIRST-RUN SETUP", th->head);
+    put_str_at(bx + 18, by + 1, "CRAVGOS 0.9.3 FIRST-RUN SETUP", th->head);
     put_str_at(bx + 4, by + 3, "Welcome! Let's customize your user profile and theme.", th->base);
 
     /* Step 1: Username */
@@ -3065,7 +3092,7 @@ static void setup_wizard(void) {
         int tidx = tbuf[0] - '1';
         theme_apply(tidx);
         draw_box(bx, by, bw, bh, th->frame, 1);
-        put_str_at(bx + 18, by + 1, "CRAVGOS 0.9.2 FIRST-RUN SETUP", th->head);
+        put_str_at(bx + 18, by + 1, "CRAVGOS 0.9.3 FIRST-RUN SETUP", th->head);
     }
 
     /* Step 3: Network */
@@ -3155,6 +3182,7 @@ static const struct cinfo cmdtab[] = {
  {"wmboot", "", "wmboot", "Reboot into pixel mode (VBE linear framebuffer, 1024x768). The next boot is a normal text boot again unless you run wmboot again."},
  {"textboot", "", "textboot", "Reboot into normal text mode (from pixel mode)."},
  {"gfxinfo", "", "gfxinfo", "Show the pixel mode: resolution, framebuffer address and memory for window surfaces."},
+ {"perf", "", "perf [dump|reset|log]", "Show CPU/RAM/Lua/GFX telemetry and freeze spikes, dump /home/perf.log + COM1, or reset counters."},
  {"lua", "", "lua FILE | lua CODE", "Run a Lua program (integer Lua subset): lua /lua/hello.lua or lua print(6*7). Programs can draw on the screen, read keys and use files in /lua. The Lua IDE, calendar and tetris are packages: stas install luaide."},
  {"stas", "", "stas update|list|info|install|remove|run|repo", "Package manager. Packages (small scripts, games) come from your own repository: stas update, stas list, stas install nim, then just type nim. stas repo URL changes the repository; stas alone shows help."},
  {"guess", "", "guess", "Number guessing game: 1-100 in 7 tries."},
@@ -3199,7 +3227,7 @@ static void run(char *line);
 static int lua_exec(const char *cmdline, char *buf, int max) {
     static const char *const ok[] = { "echo", "time", "date", "uptime", "fastfetch", "free", "ver", "whoami", "exit", "clear", "calc", "cowsay", "ls", "cd", "pwd", "mkdir", "touch",
         "cat", "rm", "cp", "mv", "tree", "df", "save", "write", "append", "ifconfig", "dhcp", "ping", "nslookup", "arp", "netdiag", "dns", "lspci", "wifi",
-        "curl", "stas", "user", "hostname", "lang", "theme", "color", "help", "beep", "gfxinfo", 0 };
+        "curl", "stas", "user", "hostname", "lang", "theme", "color", "help", "beep", "gfxinfo", "perf", 0 };
     char line[256], tmp[256]; int n = 0;
     while (cmdline[n] && n < 255) { line[n] = cmdline[n]; tmp[n] = cmdline[n]; n++; }
     line[n] = tmp[n] = 0;
@@ -3225,6 +3253,9 @@ static int lua_exec(const char *cmdline, char *buf, int max) {
     }
     return -1;
 }
+#include "gfx.h"
+static void perf_mark_c(const char *tag, u32 dur_ms, const char *detail, int emit_serial);
+static void perf_gc_hook(u32 dt);
 /* web.* API для Lua (cravgweb) */
 static char web_cur_url[256];
 static int (*web_abort_cb)(void);
@@ -3247,7 +3278,7 @@ static u32 web_attr_rgb(u8 at, int is_img) {
 }
 static void web_scpy(char *dst, int max, const char *src) {
     int k = 0;
-    while (src[k] && k < max - 1) { dst[k] = src[k]; k++; }
+    if (src) while (src[k] && k < max - 1) { dst[k] = src[k]; k++; }
     dst[k] = 0;
 }
 static int web_c_open(const char *url, char *furl, int fumax, char *title, int tmax, int *nlines, int *nlinks, char *err, int emax) {
@@ -3284,6 +3315,7 @@ static int web_c_open(const char *url, char *furl, int fumax, char *title, int t
         web_scpy(err, emax, "No supported network card (Intel e1000)");
         return 0;
     }
+    u32 t0 = now_ms();
     if (!net_conf_done) net_autoconf(0);
     http_buf = http_data; http_max = sizeof http_data - 1;
     http_abort = web_abort_cb;
@@ -3291,6 +3323,8 @@ static int web_c_open(const char *url, char *furl, int fumax, char *title, int t
     int r = http_get_follow(u, &br_res);
     http_abort = 0;
     if (br_res.url[0]) { web_scpy(furl, fumax, br_res.url); web_scpy(web_cur_url, sizeof web_cur_url, br_res.url); }
+    u32 dur = now_ms() - t0;
+    if (dur >= 35u) perf_mark_c("web:open", dur, furl, 1);
     if (r < 0) { web_scpy(err, emax, http_err_str(r)); return 0; }
     if (br_res.html < 0) { web_scpy(err, emax, "Binary content (not displayable)"); return 0; }
     html_charset = html_detect_charset((const char *)http_data + br_res.body_off, br_res.body_len, br_res.ctype, CS_1251);
@@ -3305,11 +3339,255 @@ static int web_c_link(int id, char *out, int max) {
     web_scpy(out, max, lk_url[id]);
     return out[0] != 0;
 }
+
+/* Асинхронная пошаговая загрузка + декодирование изображений в gfx.surface */
+enum { WS_IDLE = 0, WS_LOCAL, WS_NETCONF, WS_HTTP, WS_IMAGES, WS_DONE, WS_ERR };
+struct web_img_item { int surf, w, h, line, rows, lk, claimed; char alt[40]; };
+static struct web_img_item web_imgs[IMG_MAX];
+static int web_img_n, ws_state, ws_img_k, ws_img_phase, ws_nl, ws_nlk;
+static u32 ws_t0;
+static const char *ws_save_accept;
+static char ws_url[256], ws_furl[256], ws_title[80], ws_err[160];
+
+static const char *web_c_state(void) {
+    switch (ws_state) {
+        case WS_NETCONF: return "netconf";
+        case WS_HTTP: return http_async_phase();
+        case WS_IMAGES: return "images";
+        case WS_DONE: return "done";
+        case WS_ERR: return "error";
+        default: return "idle";
+    }
+}
+static void web_free_unclaimed_imgs(void) {
+    for (int i = 0; i < web_img_n; i++) {
+        if (web_imgs[i].surf > 0 && !web_imgs[i].claimed) gx_del(web_imgs[i].surf);
+        web_imgs[i].surf = 0; web_imgs[i].claimed = 0;
+    }
+    web_img_n = 0;
+}
+static void web_c_stop(void) {
+    http_async_stop();
+    if (ws_save_accept) { http_accept = ws_save_accept; ws_save_accept = 0; }
+    if (ws_state == WS_IMAGES) {
+        for (int k = ws_img_k; k < img_cnt; k++) html_img_shrink(k, 1);
+    }
+    ws_state = WS_IDLE;
+}
+static int web_c_start(const char *url, char *err, int emax) {
+    web_c_stop();
+    web_free_unclaimed_imgs();
+    char u[256];
+    if (!url || !*url) br_homepage(u, sizeof u);
+    else if (!ci_prefix(url, "http://") && !ci_prefix(url, "https://") && !ci_prefix(url, "file://") && !ci_prefix(url, "about:")) {
+        int m = 0; u[0] = 0;
+        h_apnd(u, &m, sizeof u, "http://");
+        h_apnd(u, &m, sizeof u, url);
+    } else web_scpy(u, sizeof u, url);
+    web_scpy(ws_url, sizeof ws_url, u);
+    web_scpy(ws_furl, sizeof ws_furl, u);
+    web_scpy(web_cur_url, sizeof web_cur_url, u);
+    ws_title[0] = 0; ws_err[0] = 0; ws_nl = 0; ws_nlk = 0;
+    ws_img_k = 0; ws_img_phase = 0; ws_t0 = now_ms();
+    if (streq(u, "about:start") || ci_prefix(u, "file://")) { ws_state = WS_LOCAL; return 1; }
+    if (!nic_ok) {
+        web_scpy(ws_err, sizeof ws_err, "No supported network card (Intel e1000)");
+        web_scpy(err, emax, ws_err);
+        ws_state = WS_ERR;
+        return 0;
+    }
+    if (!net_conf_done) { dhcp_nb_init(); ws_state = WS_NETCONF; return 1; }
+    http_buf = http_data; http_max = sizeof http_data - 1;
+    br_res.url[0] = 0;
+    int r = http_async_start(ws_url, &br_res);
+    if (r < 0) {
+        web_scpy(ws_err, sizeof ws_err, http_err_str(r));
+        web_scpy(err, emax, ws_err);
+        ws_state = WS_ERR;
+        return 0;
+    }
+    ws_state = WS_HTTP;
+    return 1;
+}
+static int web_img_to_surf(int k) {
+    if (!gx_ok || !gx_wm) return 0;
+    if (img_decode_gui(http_data + br_res.body_off, br_res.body_len, IM_GUI_MAXW, IM_GUI_MAXH) != 0) return 0;
+    int s = gx_new(im_ow, im_oh);
+    if (s <= 0) return 0;
+    u32 *px = gx_s[s].px;
+    int tot = im_ow * im_oh;
+    for (int p = 0; p < tot; p++) {
+        u32 cnt = im_n[p];
+        if (!cnt) { px[p] = 0; continue; }
+        u32 r = im_r[p] / cnt, g = im_g[p] / cnt, b = im_b[p] / cnt, a = im_a[p] / cnt;
+        if (r > 255) r = 255;
+        if (g > 255) g = 255;
+        if (b > 255) b = 255;
+        if (a > 255) a = 255;
+        px[p] = (a << 24) | (r << 16) | (g << 8) | b;
+    }
+    int rows = (im_oh + 15) / 16;
+    if (rows < 1) rows = 1;
+    if (rows > IMG_ROWS) rows = IMG_ROWS;
+    int l0 = img_line[k];
+    if (l0 >= 0 && l0 < pg_lines) {
+        pg_len[l0] = 0;
+        for (int x = 0; x < PG_W; x++) { pg_ch[l0][x] = ' '; pg_lk[l0][x] = 0; }
+    }
+    html_img_shrink(k, rows);
+    if (web_img_n < IMG_MAX) {
+        struct web_img_item *it = &web_imgs[web_img_n++];
+        it->surf = s; it->w = im_ow; it->h = im_oh; it->line = l0; it->rows = rows;
+        it->lk = img_lk[k]; it->claimed = 0;
+        web_scpy(it->alt, sizeof it->alt, img_alt[k]);
+    } else gx_del(s);
+    return 1;
+}
+static const char *web_c_step(char *det, int dmax, char *furl, int fumax, char *title, int tmax, int *nl, int *nlk, char *err, int emax) {
+    u32 st_t0 = now_ms();
+    det[0] = 0; furl[0] = 0; title[0] = 0; err[0] = 0; *nl = 0; *nlk = 0;
+    if (ws_state == WS_LOCAL) {
+        if (streq(ws_url, "about:start")) {
+            html_render(br_start, sizeof br_start - 1, 0);
+            web_scpy(ws_title, sizeof ws_title, pg_title[0] ? pg_title : "Cravgos Web");
+            ws_nl = pg_lines; ws_nlk = lk_count; ws_state = WS_DONE;
+        } else {
+            int idx = fs_resolve(ws_url + 7);
+            if (idx < 0 || fsn[idx].dir) {
+                web_scpy(ws_err, sizeof ws_err, idx >= 0 ? "Path is a directory" : "No such file");
+                ws_state = WS_ERR;
+            } else {
+                int ish = ends_ci(fsn[idx].name, ".html") || ends_ci(fsn[idx].name, ".htm");
+                html_charset = html_detect_charset((const char *)fsdata[idx], fsn[idx].size, 0, CS_866);
+                html_render((const char *)fsdata[idx], fsn[idx].size, !ish);
+                web_scpy(ws_title, sizeof ws_title, pg_title[0] ? pg_title : fsn[idx].name);
+                ws_nl = pg_lines; ws_nlk = lk_count; ws_state = WS_DONE;
+            }
+        }
+    } else if (ws_state == WS_NETCONF) {
+        u32 sl = now_ms(); int r = 0;
+        while (now_ms() - sl < 8) { r = dhcp_nb_step(); if (r != 0) break; }
+        if (r != 0) {
+            net_conf_done = 1;
+            if (r > 0) net_dhcp_ok = 1;
+            http_buf = http_data; http_max = sizeof http_data - 1;
+            br_res.url[0] = 0;
+            int ar = http_async_start(ws_url, &br_res);
+            if (ar < 0) { web_scpy(ws_err, sizeof ws_err, http_err_str(ar)); ws_state = WS_ERR; }
+            else ws_state = WS_HTTP;
+        } else web_scpy(det, dmax, "dhcp");
+    } else if (ws_state == WS_HTTP) {
+        int r = http_async_step();
+        if (r > 0) {
+            if (ha.st == HA_HTTP_RX) {
+                int n = 0; det[0] = 0;
+                apnd_u(det, &n, dmax, (u32)(ha.https ? http_tls_len() : tcp_blen));
+                h_apnd(det, &n, dmax, "B");
+            } else web_scpy(det, dmax, ha.host);
+        } else if (r < 0) {
+            if (br_res.url[0]) { web_scpy(ws_furl, sizeof ws_furl, br_res.url); web_scpy(web_cur_url, sizeof web_cur_url, br_res.url); }
+            web_scpy(ws_err, sizeof ws_err, http_err_str(r));
+            ws_state = WS_ERR;
+        } else {
+            if (br_res.url[0]) { web_scpy(ws_furl, sizeof ws_furl, br_res.url); web_scpy(web_cur_url, sizeof web_cur_url, br_res.url); }
+            if (br_res.html < 0) {
+                web_scpy(ws_err, sizeof ws_err, "Binary content (not displayable)");
+                ws_state = WS_ERR;
+            } else {
+                html_charset = html_detect_charset((const char *)http_data + br_res.body_off, br_res.body_len, br_res.ctype, CS_1251);
+                html_render((const char *)http_data + br_res.body_off, br_res.body_len, br_res.html == 0);
+                web_scpy(ws_title, sizeof ws_title, pg_title[0] ? pg_title : ws_furl);
+                if (br_res.html == 1 && img_cnt > 0 && gx_ok && gx_wm) {
+                    ws_img_k = 0; ws_img_phase = 0; ws_state = WS_IMAGES;
+                } else {
+                    for (int k = 0; k < img_cnt; k++) html_img_shrink(k, 1);
+                    ws_nl = pg_lines; ws_nlk = lk_count; ws_state = WS_DONE;
+                }
+            }
+        }
+    } else if (ws_state == WS_IMAGES) {
+        if (ws_img_k >= img_cnt) {
+            ws_nl = pg_lines; ws_nlk = lk_count; ws_state = WS_DONE;
+        } else if (ws_img_phase == 0) {
+            char nx[256];
+            int ok = 0;
+            if (url_resolve(web_cur_url, img_src[ws_img_k], nx, sizeof nx) == 0) {
+                if (!ws_save_accept) ws_save_accept = http_accept;
+                http_accept = "image/png, image/jpeg, image/gif";
+                http_buf = http_data; http_max = sizeof http_data - 1;
+                br_res.url[0] = 0;
+                if (http_async_start(nx, &br_res) >= 0) { ws_img_phase = 1; ok = 1; }
+                else { http_accept = ws_save_accept; ws_save_accept = 0; }
+            }
+            if (!ok) {
+                if (web_img_n < IMG_MAX) {
+                    struct web_img_item *it = &web_imgs[web_img_n++];
+                    it->surf = 0; it->w = 0; it->h = 0; it->line = img_line[ws_img_k]; it->rows = 1;
+                    it->lk = img_lk[ws_img_k]; it->claimed = 0;
+                    web_scpy(it->alt, sizeof it->alt, img_alt[ws_img_k]);
+                }
+                html_img_shrink(ws_img_k, 1);
+                ws_img_k++;
+            }
+        } else {
+            int r = http_async_step();
+            if (r <= 0) {
+                if (ws_save_accept) { http_accept = ws_save_accept; ws_save_accept = 0; }
+                int dec_ok = 0;
+                if (r == 0 && br_res.status == 200 && br_res.body_len > 0) dec_ok = web_img_to_surf(ws_img_k);
+                if (!dec_ok) {
+                    if (web_img_n < IMG_MAX) {
+                        struct web_img_item *it = &web_imgs[web_img_n++];
+                        it->surf = 0; it->w = 0; it->h = 0; it->line = img_line[ws_img_k]; it->rows = 1;
+                        it->lk = img_lk[ws_img_k]; it->claimed = 0;
+                        web_scpy(it->alt, sizeof it->alt, img_alt[ws_img_k]);
+                    }
+                    html_img_shrink(ws_img_k, 1);
+                }
+                ws_img_k++; ws_img_phase = 0;
+                if (ws_img_k >= img_cnt) { ws_nl = pg_lines; ws_nlk = lk_count; ws_state = WS_DONE; }
+            }
+        }
+        if (ws_state == WS_IMAGES) {
+            int n = 0; det[0] = 0;
+            apnd_u(det, &n, dmax, (u32)(ws_img_k + 1)); h_apnd(det, &n, dmax, "/"); apnd_u(det, &n, dmax, (u32)img_cnt);
+        }
+    }
+    u32 st_dur = now_ms() - st_t0;
+    if (st_dur >= 35u) perf_mark_c("web:step", st_dur, ws_url, 1);
+    if (ws_state == WS_DONE) {
+        u32 tot_dur = now_ms() - ws_t0;
+        if (tot_dur >= 200u) perf_mark_c("web:http", tot_dur, ws_furl, 0);
+        web_scpy(furl, fumax, ws_furl); web_scpy(title, tmax, ws_title);
+        *nl = ws_nl; *nlk = ws_nlk;
+        ws_state = WS_IDLE;
+        return "done";
+    }
+    if (ws_state == WS_ERR) {
+        web_scpy(err, emax, ws_err);
+        ws_state = WS_IDLE;
+        return "error";
+    }
+    if (ws_state == WS_HTTP) return http_async_phase();
+    if (ws_state == WS_NETCONF) return "netconf";
+    if (ws_state == WS_IMAGES) return "images";
+    return "idle";
+}
+static int web_c_img_count(void) { return web_img_n; }
+static void web_c_img_info(int i, int *line, int *rows, char *alt, int amax, int *lk, int *surf, int *w, int *h) {
+    if (i < 0 || i >= web_img_n) return;
+    struct web_img_item *it = &web_imgs[i];
+    it->claimed = 1;
+    *line = it->line; *rows = it->rows; web_scpy(alt, amax, it->alt);
+    *lk = it->lk; *surf = it->surf; *w = it->w; *h = it->h;
+}
+
 static int lua_run_tty(const char *cmdline);
 static u8 *lua_vm_save_ptr(int depth) {
-    if (mem_mib() < 16) return 0;
-    if (depth == 1) return (u8 *)0x900000;
-    if (depth == 2) return (u8 *)0xC00000;
+    u32 mb = mem_mib();
+    if ((uintptr_t)__bigbss_end > 0x900000u) return 0;
+    if (depth == 1 && mb >= 12u) return (u8 *)0x900000;
+    if (depth == 2 && mb >= 16u) return (u8 *)0xC00000;
     return 0;
 }
 /* пиксельная графика: gfx.h (поверхности, примитивы), luagfx.h (функции для Lua), fbcon.h (консоль поверх пикселей) */
@@ -3318,16 +3596,55 @@ static u8 *lua_vm_save_ptr(int depth) {
 #define GX_KBASE(k) (kbase ? kbase : (k))
 #define GX_MOUSE_INIT() do { if (!mouse_tried) { mouse_tried = 1; mouse_init(); } } while (0)
 #define GX_RELEASE_HOOK() (fbc_force = 1)
-#include "gfx.h"
 #define LUA_HEAP_ATTR XBSS
 #define LUA_EXT
 #define LUA_WEB
 #define LUA_CLIP
 #define LUA_RUN_TTY lua_run_tty
 #define LUA_VM_SAVE_PTR lua_vm_save_ptr
+#define LUA_GC_PERF_HOOK perf_gc_hook
+#define PERF_SERIAL_PUTS serial_puts
+#define PERF_RAM_TOTAL_MIB mem_mib
+#define PERF_RAM_USED_KIB ram_used_kib
+#define PERF_FS_SYNC fs_sync
+#define PERF_WEB_STATE web_c_state
 #include "lua.h"
 #include "luagfx.h"
 #include "fbcon.h"
+static void cmd_perf(char *args) {
+    char *sub = tok(&args);
+    if (!sub || streq(sub, "status")) {
+        perf_format_dump(pf_log_buf, (int)sizeof pf_log_buf);
+        puts(pf_log_buf);
+        return;
+    }
+    if (streq(sub, "dump")) {
+        int n = perf_dump_c(1, 1);
+        if (n < 0) puts("perf: cannot write /home/perf.log\n");
+        else { puts("perf: wrote /home/perf.log ("); putu((u32)n); puts(" B) + COM1\n"); }
+        return;
+    }
+    if (streq(sub, "reset") || streq(sub, "clear")) {
+        perf_clear_c();
+        puts("perf: counters and spike ring cleared\n");
+        return;
+    }
+    if (streq(sub, "log")) {
+        int fi = fs_resolve("/home/perf.log");
+        if (fi < 0 || fsn[fi].dir) { puts("perf: no /home/perf.log (run 'perf dump')\n"); return; }
+        for (int i = 0; i < fsn[fi].size; i++) putc((char)fsdata[fi][i]);
+        return;
+    }
+    if (streq(sub, "mark")) {
+        char *tg = tok(&args), *ds = tok(&args);
+        if (!tg || !ds) { puts("usage: perf mark TAG MS [DETAIL]\n"); return; }
+        const char *p = ds; int dur = atoi_(&p);
+        perf_mark_c(tg, dur < 0 ? 0 : (u32)dur, args, 1);
+        puts("perf: recorded\n");
+        return;
+    }
+    puts("usage: perf [status|dump|reset|log]\n");
+}
 static void cmd_lua(char *args) {
     char code[200]; int n = 0;
     while (*args == ' ') args++;
@@ -3421,10 +3738,10 @@ static void help(char *args) {
         return;
     }
     bx_top(78);
-    bx_row("CRAVGOS 0.9.2 (x86_64) - ALL COMMANDS", "", 78);
+    bx_row("CRAVGOS 0.9.3 (x86_64) - ALL COMMANDS", "", 78);
     bx_mid(78);
     bx_row("SYSTEM   ", "help clear echo color theme lang time date uptime ver whoami exit", 78);
-    bx_row("         ", "fastfetch free save reboot halt crashtest user hostname setup", 78);
+    bx_row("         ", "fastfetch free perf save reboot halt crashtest user hostname setup", 78);
     bx_mid(78);
     bx_row("FILES    ", "fm (two-panel commander) ls cd pwd mkdir touch cat rm cp mv", 78);
     bx_row("         ", "tree df write append edit save", 78);
@@ -3464,7 +3781,7 @@ static void cmd_free(void) {
 }
 static void welcome(void) {
     bx_top(62);
-    bx_row("Cravgos 0.9.2 (x86_64)", "  -  operating system for x86_64", 62);
+    bx_row("Cravgos 0.9.3 (x86_64)", "  -  operating system for x86_64", 62);
     bx_mid(62);
     bx_row("fm   ", "file commander (mouse, F-keys)    theme  change colors", 62);
     bx_row("web  ", "browser: http + https, clickable links", 62);
@@ -3486,7 +3803,7 @@ static void boot_splash(void) {
     color = th->base; clear(); cursor_hide();
     draw_box(bx, by, bw, bh, th->frame, 1);
     for (int i = 0; i < 6; i++) put_str_at(bx + 5, by + 2 + i, logo[i], th->head);
-    put_str_at(bx + 5, by + 9, "Cravgos 0.9.2 (x86_64)  -  64-bit OS", th->base);
+    put_str_at(bx + 5, by + 9, "Cravgos 0.9.3 (x86_64)  -  64-bit OS", th->base);
     for (int i = 0; i < 5; i++) {
         put_str_at(bx + 5, by + 11 + i, "[    ]", th->frame);
         delay_ms(110);
@@ -3521,7 +3838,7 @@ static void run(char *line) {
     else if (streq(cmd, "date")) show_date();
     else if (streq(cmd, "uptime")) { u32 u = uptime_s(); puts("up "); putu(u / 60); puts(" min "); putu(u % 60); puts(" s\n"); }
     else if (streq(cmd, "fastfetch") || streq(cmd, "fetch") || streq(cmd, "neofetch")) fetch();
-    else if (streq(cmd, "about") || streq(cmd, "ver")) puts("Cravgos 0.9.2 (x86_64) - 64-bit OS (long mode, UEFI/BIOS/GRUB, mouse, themes, GUI, http+https)\n");
+    else if (streq(cmd, "about") || streq(cmd, "ver")) puts("Cravgos 0.9.3 (x86_64) - 64-bit OS (long mode, UEFI/BIOS/GRUB, mouse, themes, GUI, http+https)\n");
     else if (streq(cmd, "whoami")) { puts(cur_user); putc('@'); puts(cur_host); putc('\n'); }
     else if (streq(cmd, "exit") || streq(cmd, "quit")) puts("Use 'reboot' or 'halt' to leave Cravgos.\n");
     else if (streq(cmd, "user") || streq(cmd, "username")) cmd_user(args);
@@ -3607,6 +3924,7 @@ static void run(char *line) {
     else if (streq(cmd, "wmboot")) cmd_wmboot();
     else if (streq(cmd, "textboot")) cmd_textboot();
     else if (streq(cmd, "gfxinfo")) cmd_gfxinfo();
+    else if (streq(cmd, "perf")) cmd_perf(args);
     else if (streq(cmd, "stas")) cmd_stas(args);
     /* игры и прочее */
     else if (streq(cmd, "guess")) game_guess();
@@ -3674,7 +3992,7 @@ static void fs_boot(void) {
     fs_create("/etc/cravgwm/tpl", 1);
     write_text("/etc/cravgwm/exec-allow", "/apps/cravgterm\n", 0);
     write_text("/home/notes.txt",
-        "Welcome to CravgOS 0.9.2!\n"
+        "Welcome to CravgOS 0.9.3!\n"
         "- Open files with cravgedit, draw BMP images with cravgpaint, browse with cravgfm or cravgweb.\n"
         "- Configure apps and themes via cravgconf or /etc/cravgwm/*.xml.\n"
         "- Shortcuts: Ctrl+A (Select All), Ctrl+C (Copy), Ctrl+X (Cut), Ctrl+V (Paste).\n"
@@ -3773,6 +4091,8 @@ void shell_main(void) {
 }
 void kmain(void) {
     idt_init();                                    /* первым делом: исключения больше не убивают машину */
+    serial_init();
+    serial_puts("CRAVGOS 0.9.3 BOOT\n");
     pit_init(); pit_prev = pit_read(); pit_ms = 0; pit_rem = 0;
     ru_init();
     if (!fb_active()) {
@@ -3797,7 +4117,7 @@ void kmain(void) {
     ensure_dir("/etc/cravgwm");
     ensure_dir("/etc/cravgwm/tpl");
     need_save |= write_if_missing("/home/notes.txt",
-        "Welcome to CravgOS 0.9.2!\n"
+        "Welcome to CravgOS 0.9.3!\n"
         "- Open files with cravgedit, draw BMP images with cravgpaint, browse with cravgfm or cravgweb.\n"
         "- Configure apps and themes via cravgconf or /etc/cravgwm/*.xml.\n"
         "- Shortcuts: Ctrl+A (Select All), Ctrl+C (Copy), Ctrl+X (Cut), Ctrl+V (Paste).\n"
@@ -3822,6 +4142,7 @@ void kmain(void) {
         "    <item label=\"Editor\"><action name=\"Execute\"><command>cravgedit</command></action></item>\n"
         "    <item label=\"Paint\"><action name=\"Execute\"><command>cravgpaint</command></action></item>\n"
         "    <item label=\"Launcher\"><action name=\"Execute\"><command>cravgrun</command></action></item>\n"
+        "    <item label=\"Task Manager\"><action name=\"Execute\"><command>cravgtask</command></action></item>\n"
         "    <item label=\"Settings\"><action name=\"Execute\"><command>cravgconf</command></action></item>\n"
         "    <separator/>\n"
         "    <item label=\"Terminal Config\"><action name=\"Execute\"><command>cravgedit /etc/cravgwm/cravgterm.xml</command></action></item>\n"
@@ -3843,6 +4164,7 @@ void kmain(void) {
         "    <launcher label=\"Files\" command=\"cravgfm\"/>\n"
         "    <launcher label=\"Edit\" command=\"cravgedit\"/>\n"
         "    <launcher label=\"Paint\" command=\"cravgpaint\"/>\n"
+        "    <launcher label=\"Task\" command=\"cravgtask\"/>\n"
         "    <launcher label=\"Conf\" command=\"cravgconf\"/>\n"
         "    <desktops/>\n"
         "    <taskbar/>\n"
@@ -3875,7 +4197,7 @@ void kmain(void) {
         "</cravgfm>\n");
     need_save |= write_if_missing("/etc/cravgwm/fetch.xml",
         "<!-- Cravgos fastfetch (logo: cravgos|mini|box|none, VGA colors 1..15, show sections) -->\n"
-        "<fetch logo=\"cravgos\" logocolor=\"11\" keycolor=\"14\" titlecolor=\"10\" valcolor=\"7\" osname=\"Cravgos 0.9.2 x86_64\" show=\"os,kernel,uptime,shell,display,cpu,memory,network,files,palette\"/>\n");
+        "<fetch logo=\"cravgos\" logocolor=\"11\" keycolor=\"14\" titlecolor=\"10\" valcolor=\"7\" osname=\"Cravgos 0.9.3 x86_64\" show=\"os,kernel,uptime,shell,display,cpu,memory,network,files,palette\"/>\n");
     need_save |= write_if_missing("/etc/cravgwm/cravgweb.xml",
         "<!-- Cravgos Web Browser (homepage, hex colors, scale, bookmarks) -->\n"
         "<cravgweb homepage=\"about:start\" bg=\"#181b24\" fg=\"#e0e6f0\" link=\"#66b3ff\" head=\"#ffd166\" barbg=\"#232836\" accent=\"#2a5caa\" scale=\"1\">\n"
@@ -3898,6 +4220,7 @@ void kmain(void) {
         "  <entry name=\"Files\" command=\"cravgfm\"/>\n"
         "  <entry name=\"Editor\" command=\"cravgedit\"/>\n"
         "  <entry name=\"Paint\" command=\"cravgpaint\"/>\n"
+        "  <entry name=\"Task Manager\" command=\"cravgtask\"/>\n"
         "  <entry name=\"Settings\" command=\"cravgconf\"/>\n"
         "  <scan dir=\"/apps\" prefix=\"cravg\"/>\n"
         "</cravgrun>\n");

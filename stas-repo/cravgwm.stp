@@ -1,7 +1,7 @@
 --stas-bundle
-@@ cravgwm 3224
+@@ cravgwm 4343
 --lua
---needs cravgbar cravgbg cravgrun cravgterm cravgfm cravgedit cravgpaint cravgweb cravgconf cwm-doc
+--needs cravgbar cravgbg cravgrun cravgterm cravgfm cravgedit cravgpaint cravgweb cravgconf cwm-doc cravgtask
 --members cwm-act cwm-comp cwm-conf cwm-deco cwm-input cwm-menu cwm-paint cwm-ui cwm-util cwm-win cwm-wops cwm-xml cwm-xmlf
 -- cravgwm - floating window manager in the style of Openbox (configuration: /etc/cravgwm/*.xml)
 if CWM then return CWM end
@@ -14,23 +14,30 @@ W.sw, W.sh = sw, sh
 W.apps = {}
 function W.log(m) end                                   -- до загрузки cwm-paint
 for _, m in ipairs(MODS) do dofile("/apps/" .. m)(W) end
+local function mark(tag, dur, det) if dur >= 35 and os.perf_mark then os.perf_mark(tag, dur, det or "") end end
 -- запуск программы по имени из /apps; возвращает окно
 function W.spawn(name, args)
+  if os.perf then
+    local p = os.perf()
+    if p and p.lua_max and p.lua_used and p.lua_used * 10 > p.lua_max * 8 then collectgarbage() end
+  end
   local mod = W.apps[name]
   if not mod then
     if not fs.exists("/apps/" .. name) then W.log("not installed: " .. name .. " (stas install " .. name .. ")") return end
     local ok, m = pcall(dofile, "/apps/" .. name)
-    if not ok or type(m) ~= "table" or not m.new then W.log(name .. ": " .. (ok and "is not a window program" or tostring(m))) return end
+    if not ok or type(m) ~= "table" or not m.new then W.log(name .. ": " .. (ok and "is not a window program" or tostring(m))) collectgarbage() return end
     W.apps[name], mod = m, m
   end
   if mod.single then
     for _, w in ipairs(W.wins) do if w.c.app == name then W.raise(w) W.focus_win(w) return w end end
   end
   local ok, c = pcall(mod.new, W, args or "")
-  if not ok or not c then W.log(name .. ": " .. tostring(c)) return end
+  if not ok or not c then W.log(name .. ": " .. tostring(c)) collectgarbage() return end
   c.app = name
   c.class = c.class or name
-  return W.add(c)
+  local ok2, w = pcall(W.add, c)
+  if not ok2 then W.log(name .. " add: " .. tostring(w)) collectgarbage() return end
+  return w
 end
 function W.damage_all()
   W.damage(0, 0, sw, sh)
@@ -43,9 +50,19 @@ local function start()
   W.desk = math.min(W.desk, W.cfg.desktops)
   W.damage_all()
 end
+local tlist = {}
 local function tick(dt)
-  for _, w in ipairs(W.wins) do
-    if w.c.tick and W.visible(w) and w.c:tick(dt) then w.cdirty = true end
+  local n = #W.wins
+  for i = 1, n do tlist[i] = W.wins[i] end
+  for i = 1, n do
+    local w = tlist[i]
+    tlist[i] = nil
+    if w and not w.closed and w.c and w.c.tick and W.visible(w) then
+      local t0 = os.ms()
+      local ok, chg = pcall(w.c.tick, w.c, dt)
+      mark("app:" .. (w.class or "tick"), os.ms() - t0, "tick")
+      if ok then if chg then w.cdirty = true end else W.log((w.class or "app") .. " tick: " .. tostring(chg)) end
+    end
   end
   if W.comp then W.comp.tick(dt) end
   if #W.logs > 0 and os.ms() - W.logs[1][2] > 15000 then table.remove(W.logs, 1) W.damage(0, 0, sw, 90) end
@@ -58,30 +75,40 @@ if not ok then W.log("startup: " .. tostring(err)) end
 if not W.cfg then W.cfg = {} end
 local last = os.ms()
 while not W.quit do
+  local t0 = os.ms()
   local ev, n = gfx.poll(), 0
   while ev and n < 64 do
     local ok2, e2 = pcall(ev.type == "key" and W.input.key or W.input.mouse, ev)
-    if not ok2 then W.log("input: " .. tostring(e2)) end
+    if not ok2 then W.log("input: " .. tostring(e2)) W.grab = nil W.input.drag = nil end
     n = n + 1
     ev = gfx.poll()
   end
-  local now = os.ms()
-  local ok3, e3 = pcall(tick, now - last)
+  local t1 = os.ms()
+  local pm = t1 - t0
+  mark("wm:poll", pm, n .. " ev")
+  local ok3, e3 = pcall(tick, t1 - last)
   if not ok3 then W.log("tick: " .. tostring(e3)) end
-  last = now
+  last = t1
+  local t2 = os.ms()
+  local tm = t2 - t1
+  mark("wm:tick", tm, "")
   if W.reconf then
     W.reconf = false
     local ok4, e4 = pcall(function() W.conf.load() W.damage_all() end)
     if not ok4 then W.log("reconfigure: " .. tostring(e4)) end
   end
   local ok5, e5 = pcall(W.render)
-  if not ok5 then W.log("render: " .. tostring(e5)) W.dx = nil end
+  if not ok5 then W.log("render: " .. tostring(e5)) W.dx = nil W.grab = nil gfx.target(0) gfx.clip() end
+  local t3 = os.ms()
+  local rm = t3 - t2
+  mark("wm:render", rm, "")
+  if os.perf_frame then os.perf_frame(t3 - t0, pm, tm, rm) end
   if n == 0 then os.sleep(W.comp and W.comp.pending() and 4 or 2) end
 end
 gfx.close()
 CWM = nil
 
-@@ cwm-act 6534
+@@ cwm-act 6777
 --lua
 -- cwm-act - actions for key and mouse bindings and rc.xml templates (module of cravgwm)
 return function(W)
@@ -101,7 +128,11 @@ return function(W)
     local name, args = cmd:sub(1, (sp or #cmd + 1) - 1), sp and U.trim(cmd:sub(sp + 1)) or ""
     if args ~= "" then
       for _, w in ipairs(W.wins) do
-        if w.c.app == name and w.c.apply then w.c:apply(args) return w end
+        if w.c.app == name and w.c.apply then
+          local ok, e = pcall(w.c.apply, w.c, args)
+          if not ok then W.log(name .. " apply: " .. tostring(e)) end
+          return w
+        end
       end
     end
     return W.spawn(name, args)
@@ -183,7 +214,10 @@ return function(W)
   function W.do_acts(list, ctx)
     for _, a in ipairs(list) do
       local f = A[a.name]
-      if f then f(ctx, a.a) else W.log("unknown action " .. a.name) end
+      if f then
+        local ok, e = pcall(f, ctx, a.a)
+        if not ok then W.log("act " .. tostring(a.name) .. ": " .. tostring(e)) end
+      else W.log("unknown action " .. a.name) end
     end
   end
 end
@@ -540,7 +574,7 @@ return function(W)
   end
 end
 
-@@ cwm-input 5435
+@@ cwm-input 6696
 --lua
 -- cwm-input - keyboard and mouse: bindings, focus, move and resize (module of cravgwm)
 return function(W)
@@ -573,17 +607,40 @@ return function(W)
   function I.key(ev)
     local k, m = ev.base or ev.key, ev.mods
     if k == 8 and m == 6 then W.quit = true return end                     -- Ctrl+Alt+BackSpace: аварийный выход
-    if W.grab and W.grab.key and W.grab:key(ev) then return end
+    if W.grab and W.grab.key then
+      local ok, res = pcall(W.grab.key, W.grab, ev)
+      if not ok then W.log("grab key: " .. tostring(res)) W.grab = nil W.damage_all() return end
+      if res then return end
+    end
     for _, kb in ipairs(W.cfg.keys) do
       if kb.k == k and kb.m == m then W.do_acts(kb.acts, {w = W.focus, ev = ev}) return end
     end
     local f = W.focus
-    if f and f.c.key and f.c:key(ev.key, m, ev) then f.cdirty = true end
+    if f and not f.closed and f.c and f.c.key then
+      local t0 = os.ms()
+      local ok, res = pcall(f.c.key, f.c, ev.key, m, ev)
+      local dur = os.ms() - t0
+      if dur >= 35 and os.perf_mark then os.perf_mark("app:" .. (f.class or "key"), dur, "key") end
+      if not ok then
+        W.log((f.class or "app") .. " key: " .. tostring(res))
+        collectgarbage()
+        if f.kind == "overlay" then W.close(f) end
+      elseif res then f.cdirty = true end
+    end
   end
   local function client(w, ev, t, b)
-    if not w.c.mouse then return end
+    if not w or w.closed or not w.c or not w.c.mouse then return end
     local bd, th = W.mets(w)
-    if w.c:mouse({t = t, x = ev.x - w.x - bd, y = ev.y - w.y - bd - th, btn = b or 0, mods = ev.mods, wheel = ev.wheel}) then w.cdirty = true end
+    local t0 = os.ms()
+    local ok, res = pcall(w.c.mouse, w.c, {t = t, x = ev.x - w.x - bd, y = ev.y - w.y - bd - th, btn = b or 0, mods = ev.mods, wheel = ev.wheel})
+    local dur = os.ms() - t0
+    if dur >= 35 and os.perf_mark then os.perf_mark("app:" .. (w.class or "mouse"), dur, t) end
+    if not ok then
+      W.log((w.class or "app") .. " mouse: " .. tostring(res))
+      I.cap = nil I.press = {}
+      collectgarbage()
+      if w.kind == "overlay" then W.close(w) end
+    elseif res then w.cdirty = true end
   end
   local function drag(ev)
     local d = I.drag
@@ -606,9 +663,14 @@ return function(W)
   end
   function I.mouse(ev)
     W.cursor_move(ev.x, ev.y)
-    if W.grab and W.grab.mouse and W.grab:mouse(ev) then return end
+    if W.grab and W.grab.mouse then
+      local ok, res = pcall(W.grab.mouse, W.grab, ev)
+      if not ok then W.log("grab mouse: " .. tostring(res)) W.grab = nil W.damage_all() return end
+      if res then return end
+    end
     if I.drag then
-      if ev.up ~= 0 or ev.btn == 0 then I.drag = nil I.press = {} else drag(ev) end
+      if (I.drag.w and I.drag.w.closed) or ev.up ~= 0 or ev.btn == 0 then I.drag = nil I.press = {}
+      else local ok, err = pcall(drag, ev) if not ok then W.log("drag: " .. tostring(err)) I.drag = nil I.press = {} end end
       return
     end
     local mods = ev.mods
@@ -827,7 +889,7 @@ return function(W)
   end
 end
 
-@@ cwm-paint 4889
+@@ cwm-paint 6126
 --lua
 -- cwm-paint - drawing: damage, background, windows, overlays, cursor (module of cravgwm)
 return function(W)
@@ -852,6 +914,11 @@ return function(W)
     W.cur = gfx.surface(12, 19)
     W.cur_bg = gfx.surface(12, 19)
     W.cdrawn = false
+    if not W.cur or not W.cur_bg then
+      if W.cur then gfx.free(W.cur) W.cur = nil end
+      if W.cur_bg then gfx.free(W.cur_bg) W.cur_bg = nil end
+      return
+    end
     gfx.target(W.cur)
     for y, row in ipairs(ARROW) do
       for x = 1, #row do
@@ -865,16 +932,41 @@ return function(W)
     W.mx, W.my = x, y
   end
   function W.render()
+    local bad
     for _, w in ipairs(W.wins) do
       if W.visible(w) and (w.cdirty or w.fdirty) then
-        if w.cdirty and w.c.draw and not w.shade then gfx.target(w.cs) gfx.clip() w.c:draw(w.cs, w.cw, w.ch) gfx.target(0) end
+        if w.cdirty and w.c.draw and not w.shade then
+          if w.cs then
+            gfx.target(w.cs) gfx.clip()
+            local t0 = os.ms()
+            local ok, err = pcall(w.c.draw, w.c, w.cs, w.cw, w.ch)
+            local dur = os.ms() - t0
+            gfx.target(0) gfx.clip()
+            if dur >= 35 and os.perf_mark then os.perf_mark("app:" .. (w.class or "draw"), dur, "draw") end
+            if not ok then
+              W.log((w.class or "app") .. " draw: " .. tostring(err))
+              collectgarbage()
+              if w.kind == "overlay" then bad = bad or {} bad[#bad + 1] = w end
+            end
+          end
+        end
         w.cdirty = false
-        if w.fs and w.cs then W.deco.draw(w) if W.comp then W.comp.after_draw(w) end end
+        if not w.closed and w.fs and w.cs then
+          local okd, ed = pcall(W.deco.draw, w)
+          if not okd then gfx.target(0) W.log("deco: " .. tostring(ed)) end
+          if W.comp then
+            local okc, ec = pcall(W.comp.after_draw, w)
+            if not okc then gfx.target(0) W.log("comp: " .. tostring(ec)) end
+          end
+        end
         w.fdirty = false
-        local x, y, fw, fh = W.frect(w)
-        W.damage(x, y, fw, fh)
+        if not w.closed then
+          local x, y, fw, fh = W.frect(w)
+          W.damage(x, y, fw, fh)
+        end
       end
     end
+    if bad then for _, w in ipairs(bad) do W.close(w) end end
     if W.comp and W.comp.pending() then W.comp.step() end
     local mx, my = W.mx, W.my
     local has_cur = W.cur and W.cur_bg
@@ -922,7 +1014,10 @@ return function(W)
       end
     end
     if W.comp then W.comp.ghosts() end
-    if W.grab and W.grab.paint then W.grab:paint() end
+    if W.grab and W.grab.paint then
+      local ok, err = pcall(W.grab.paint, W.grab)
+      if not ok then gfx.target(0) W.log("grab paint: " .. tostring(err)) W.grab = nil W.damage(0, 0, W.sw, W.sh) end
+    end
     if #W.logs > 0 then
       local now, ly = os.ms(), 0
       for _, l in ipairs(W.logs) do
@@ -1143,7 +1238,7 @@ return function(W)
   end
 end
 
-@@ cwm-win 5587
+@@ cwm-win 6422
 --lua
 -- cwm-win - window model: list, stacking, focus, geometry (module of cravgwm)
 return function(W)
@@ -1159,7 +1254,7 @@ return function(W)
     local b, t = W.mets(w)
     return w.cw + 2 * b, (w.shade and 0 or w.ch) + t + 2 * b
   end
-  function W.visible(w) return not w.icon and (w.desk == 0 or w.desk == W.desk) end
+  function W.visible(w) return w and not w.closed and not w.icon and (w.desk == 0 or w.desk == W.desk) end
   function W.frect(w) local fw, fh = W.fsize(w) return w.x, w.y, fw, fh end
   function W.dmg(w) local x, y, fw, fh = W.frect(w) W.damage(x - 40, y - 40, fw + 80, fh + 100) end   -- запас под тень
   local function relayer(w)
@@ -1178,12 +1273,23 @@ return function(W)
   end
   local function surfaces(w)
     local fw, fh = W.fsize(w)
-    if w.cs then gfx.free(w.cs) end
-    if w.fs then gfx.free(w.fs) end
+    if w.cs then gfx.free(w.cs) w.cs = nil end
+    if w.fs then gfx.free(w.fs) w.fs = nil end
     w.cs = gfx.surface(w.cw, w.ch)
-    w.fs = gfx.surface(fw, fh)
+    if not w.cs then collectgarbage() w.cs = gfx.surface(w.cw, w.ch) end
+    if w.cs then
+      w.fs = gfx.surface(fw, fh)
+      if not w.fs then collectgarbage() w.fs = gfx.surface(fw, fh) end
+    end
+    if not w.cs or not w.fs then
+      if w.cs then gfx.free(w.cs) w.cs = nil end
+      if w.fs then gfx.free(w.fs) w.fs = nil end
+      W.log("out of memory for window surfaces")
+      if os.perf_mark then os.perf_mark("wm:oom", 0, (w.class or "win") .. " " .. w.cw .. "x" .. w.ch) end
+      return false
+    end
     w.cdirty, w.fdirty = true, true
-    if not w.cs or not w.fs then W.log("out of memory for window surfaces") end
+    return true
   end
   W.surfaces = surfaces
   W.relayer = relayer
@@ -1238,10 +1344,13 @@ return function(W)
       else w.x, w.y = wx + (ww - fw) // 2, wy + (wh - fh) // 2 end
       w.x, w.y = U.clamp(w.x, 0, math.max(0, W.sw - fw)), U.clamp(w.y, wy, math.max(wy, W.sh - fh))
     end
-    surfaces(w)
+    if not surfaces(w) then return nil end
     relayer(w)
     if w.kind == "overlay" or w.kind == "dock" or w.kind == "desktop" then
-      if c.start then c:start(w) end
+      if c.start then
+        local ok, err = pcall(c.start, c, w)
+        if not ok then W.log((w.class or "app") .. " start: " .. tostring(err)) W.close(w) return nil end
+      end
       if w.kind == "overlay" then W.focus_win(w) end
     else
       if w.wantmax then W.maximize(w, true) end
@@ -1255,18 +1364,22 @@ return function(W)
     local old = W.focus
     if old == w then return end
     W.focus = w
-    if old then old.fdirty = true if old.c.focus then old.c:focus(false) end W.dmg(old) end
+    if old then
+      old.fdirty = true
+      if old.c and old.c.focus then local ok, e = pcall(old.c.focus, old.c, false) if not ok then W.log("focus: " .. tostring(e)) end end
+      W.dmg(old)
+    end
     if w then
       for i, v in ipairs(W.mru) do if v == w then table.remove(W.mru, i) break end end
       table.insert(W.mru, 1, w)
       w.fdirty = true
-      if w.c.focus then w.c:focus(true) end
+      if w.c and w.c.focus then local ok, e = pcall(w.c.focus, w.c, true) if not ok then W.log("focus: " .. tostring(e)) end end
       W.dmg(w)
     end
   end
 end
 
-@@ cwm-wops 3941
+@@ cwm-wops 4505
 --lua
 -- cwm-wops - window operations: resize, maximize, iconify, close, desktops (module of cravgwm)
 return function(W)
@@ -1276,10 +1389,16 @@ return function(W)
   function W.resize(w, cw, ch)
     cw, ch = U.clamp(cw, w.c.minw or 80, W.sw * 2), U.clamp(ch, w.c.minh or 40, W.sh * 2)
     if cw == w.cw and ch == w.ch then return end
+    local ow, oh = w.cw, w.ch
     W.dmg(w)
     w.cw, w.ch = cw, ch
-    surfaces(w)
-    if w.c.resize then w.c:resize(cw, ch) end
+    if not surfaces(w) then
+      w.cw, w.ch = ow, oh
+      surfaces(w)
+      W.dmg(w)
+      return
+    end
+    if w.c.resize then local ok, e = pcall(w.c.resize, w.c, cw, ch) if not ok then W.log("resize: " .. tostring(e)) end end
     W.dmg(w)
   end
   function W.maximize(w, on)
@@ -1327,14 +1446,21 @@ return function(W)
     W.focus_win(nil)
   end
   function W.close(w)
-    if w.c.close and w.c:close() == false then return end
+    if not w or w.closed then return end
+    if w.c and w.c.close then
+      local ok, res = pcall(w.c.close, w.c)
+      if not ok then W.log("close: " .. tostring(res)) elseif res == false then return end
+    end
+    w.closed = true
+    if W.input and W.input.drag and W.input.drag.w == w then W.input.drag = nil W.input.press = {} end
+    if W.input and W.input.cap == w then W.input.cap = nil end
     if W.focus == w then W.focus = nil end
     for i, v in ipairs(W.wins) do if v == w then table.remove(W.wins, i) break end end
     for i, v in ipairs(W.mru) do if v == w then table.remove(W.mru, i) break end end
     W.dmg(w)
     if w.kind == "desktop" then W.damage(0, 0, W.sw, W.sh) end
-    if W.comp and W.comp.closed(w) then w.fs = nil else if w.fs then gfx.free(w.fs) end end
-    if w.cs then gfx.free(w.cs) end
+    if W.comp and W.comp.closed(w) then w.fs = nil else if w.fs then gfx.free(w.fs) w.fs = nil end end
+    if w.cs then gfx.free(w.cs) w.cs = nil end
     if not W.focus then W.next_focus() end
   end
   function W.goto(n)

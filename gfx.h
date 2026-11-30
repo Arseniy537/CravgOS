@@ -35,8 +35,7 @@ static void *gx_alloc(u32 size) {
     size = (size + 63u) & ~63u;
     for (int i = 0; i < gx_nb; i++) {
         if (gx_b[i].used || gx_b[i].size < size) continue;
-        if (gx_b[i].size > size) {
-            if (gx_nb >= GFX_MAXB) continue;
+        if (gx_b[i].size > size && gx_nb < GFX_MAXB) {
             for (int j = gx_nb; j > i + 1; j--) gx_b[j] = gx_b[j - 1];
             gx_b[i + 1].off = gx_b[i].off + size; gx_b[i + 1].size = gx_b[i].size - size; gx_b[i + 1].used = 0;
             gx_nb++; gx_b[i].size = size;
@@ -57,6 +56,7 @@ static void gx_release(void *p) {
     }
 }
 static u32 gx_free_bytes(void) { u32 f = 0; for (int i = 0; i < gx_nb; i++) if (!gx_b[i].used) f += gx_b[i].size; return f; }
+static int gx_used_slots(void) { int c = 0; for (int s = 1; s < GFX_MAXS; s++) if (gx_s[s].used) c++; return c; }
 static int gx_new(int w, int h) {                   /* новая поверхность (прозрачная), номер или -1 */
     if (w < 1 || h < 1 || w > 4096 || h > 4096) return -1;
     for (int s = 1; s < GFX_MAXS; s++) {
@@ -431,7 +431,9 @@ static void gx_flip_dirty(void) {
 }
 /* подготовка: lfb - адрес видеопамяти, mem/size - память под поверхности; 0 - успех */
 static int gx_setup(u8 *lfb, u32 pitch, int w, int h, int rp, int gp, int bp, u8 *mem, u32 memsz) {
-    if (w < 320 || h < 200 || pitch < (u32)w * 4) return -1;
+    if (!lfb || !mem || w < 320 || h < 200 || w > 4096 || h > 4096 || pitch < (u32)w * 4u) return -1;
+    u32 scr_need = ((u32)w * (u32)h * 4u + 63u) & ~63u;
+    if (memsz < scr_need) return -1;
     gx_arena_init(mem, memsz);
     u32 *p = (u32 *)gx_alloc((u32)w * (u32)h * 4u);
     if (!p) return -1;

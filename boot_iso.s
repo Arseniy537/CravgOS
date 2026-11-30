@@ -208,7 +208,14 @@ vbe_scan:
     jne   vbe_resume
     movw  vbe_wy, %ax
     cmpw  %ax, vbe_mi + 0x14
-    je    vbe_found
+    jne   vbe_resume
+    cmpl  $0x100000, vbe_mi + 0x28  # линейный буфер должен быть >= 1 МБ
+    jb    vbe_resume
+    movw  vbe_mi + 0x12, %ax
+    shlw  $2, %ax                   # pitch >= w * 4 байт
+    cmpw  %ax, vbe_mi + 0x10
+    jb    vbe_resume
+    jmp   vbe_found
 vbe_resume:
     movw  vbe_si, %si
     jmp   vbe_scan

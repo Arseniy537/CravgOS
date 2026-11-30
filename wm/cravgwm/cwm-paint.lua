@@ -22,6 +22,11 @@ return function(W)
     W.cur = gfx.surface(12, 19)
     W.cur_bg = gfx.surface(12, 19)
     W.cdrawn = false
+    if not W.cur or not W.cur_bg then
+      if W.cur then gfx.free(W.cur) W.cur = nil end
+      if W.cur_bg then gfx.free(W.cur_bg) W.cur_bg = nil end
+      return
+    end
     gfx.target(W.cur)
     for y, row in ipairs(ARROW) do
       for x = 1, #row do
@@ -35,16 +40,41 @@ return function(W)
     W.mx, W.my = x, y
   end
   function W.render()
+    local bad
     for _, w in ipairs(W.wins) do
       if W.visible(w) and (w.cdirty or w.fdirty) then
-        if w.cdirty and w.c.draw and not w.shade then gfx.target(w.cs) gfx.clip() w.c:draw(w.cs, w.cw, w.ch) gfx.target(0) end
+        if w.cdirty and w.c.draw and not w.shade then
+          if w.cs then
+            gfx.target(w.cs) gfx.clip()
+            local t0 = os.ms()
+            local ok, err = pcall(w.c.draw, w.c, w.cs, w.cw, w.ch)
+            local dur = os.ms() - t0
+            gfx.target(0) gfx.clip()
+            if dur >= 35 and os.perf_mark then os.perf_mark("app:" .. (w.class or "draw"), dur, "draw") end
+            if not ok then
+              W.log((w.class or "app") .. " draw: " .. tostring(err))
+              collectgarbage()
+              if w.kind == "overlay" then bad = bad or {} bad[#bad + 1] = w end
+            end
+          end
+        end
         w.cdirty = false
-        if w.fs and w.cs then W.deco.draw(w) if W.comp then W.comp.after_draw(w) end end
+        if not w.closed and w.fs and w.cs then
+          local okd, ed = pcall(W.deco.draw, w)
+          if not okd then gfx.target(0) W.log("deco: " .. tostring(ed)) end
+          if W.comp then
+            local okc, ec = pcall(W.comp.after_draw, w)
+            if not okc then gfx.target(0) W.log("comp: " .. tostring(ec)) end
+          end
+        end
         w.fdirty = false
-        local x, y, fw, fh = W.frect(w)
-        W.damage(x, y, fw, fh)
+        if not w.closed then
+          local x, y, fw, fh = W.frect(w)
+          W.damage(x, y, fw, fh)
+        end
       end
     end
+    if bad then for _, w in ipairs(bad) do W.close(w) end end
     if W.comp and W.comp.pending() then W.comp.step() end
     local mx, my = W.mx, W.my
     local has_cur = W.cur and W.cur_bg
@@ -92,7 +122,10 @@ return function(W)
       end
     end
     if W.comp then W.comp.ghosts() end
-    if W.grab and W.grab.paint then W.grab:paint() end
+    if W.grab and W.grab.paint then
+      local ok, err = pcall(W.grab.paint, W.grab)
+      if not ok then gfx.target(0) W.log("grab paint: " .. tostring(err)) W.grab = nil W.damage(0, 0, W.sw, W.sh) end
+    end
     if #W.logs > 0 then
       local now, ly = os.ms(), 0
       for _, l in ipairs(W.logs) do

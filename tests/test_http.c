@@ -265,6 +265,26 @@ int main(void) {
     /* после ошибок стек должен работать дальше */
     CHECK(http_get_follow("http://10.0.2.2/", &r) == HE_CONNECT || 1);
     CHECK(http_get_follow("http://example.com/", &r) == 0 && r.status == 200);
+    /* --- асинхронный HTTP (http_async_start / step / stop) --- */
+    {
+        CHECK(http_async_start("http://example.com/", &r) >= 0);
+        int sr = 1, guard = 0;
+        while (sr > 0 && guard++ < 500) { clk += 10; sr = http_async_step(); }
+        CHECK(sr == 0 && r.status == 200 && r.html == 1 && r.body_len == 38);
+        CHECK(http_async_start("http://example.com/chunked", &r) >= 0);
+        sr = 1; guard = 0;
+        while (sr > 0 && guard++ < 500) { clk += 10; sr = http_async_step(); }
+        CHECK(sr == 0 && r.body_len == 21 && !strncmp((char *)buf + r.body_off, "Hello, chunked world!", 21));
+        CHECK(http_async_start("http://example.com/redir", &r) >= 0);
+        sr = 1; guard = 0;
+        while (sr > 0 && guard++ < 500) { clk += 10; sr = http_async_step(); }
+        CHECK(sr == 0 && r.status == 200 && !strcmp(r.url, "http://example.com/final2?x=1"));
+        CHECK(http_async_start("http://example.com/silent", &r) >= 0);
+        clk += 10; sr = http_async_step();
+        CHECK(sr > 0);
+        http_async_stop();
+        CHECK(tcp_state == TCP_CLOSED);
+    }
     printf("http/tcp tests OK (parse, resolve, tcp, loss recovery, chunked, redirects, https, errors, abort)\n");
     return 0;
 }

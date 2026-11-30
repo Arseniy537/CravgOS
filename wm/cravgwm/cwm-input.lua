@@ -30,17 +30,40 @@ return function(W)
   function I.key(ev)
     local k, m = ev.base or ev.key, ev.mods
     if k == 8 and m == 6 then W.quit = true return end                     -- Ctrl+Alt+BackSpace: аварийный выход
-    if W.grab and W.grab.key and W.grab:key(ev) then return end
+    if W.grab and W.grab.key then
+      local ok, res = pcall(W.grab.key, W.grab, ev)
+      if not ok then W.log("grab key: " .. tostring(res)) W.grab = nil W.damage_all() return end
+      if res then return end
+    end
     for _, kb in ipairs(W.cfg.keys) do
       if kb.k == k and kb.m == m then W.do_acts(kb.acts, {w = W.focus, ev = ev}) return end
     end
     local f = W.focus
-    if f and f.c.key and f.c:key(ev.key, m, ev) then f.cdirty = true end
+    if f and not f.closed and f.c and f.c.key then
+      local t0 = os.ms()
+      local ok, res = pcall(f.c.key, f.c, ev.key, m, ev)
+      local dur = os.ms() - t0
+      if dur >= 35 and os.perf_mark then os.perf_mark("app:" .. (f.class or "key"), dur, "key") end
+      if not ok then
+        W.log((f.class or "app") .. " key: " .. tostring(res))
+        collectgarbage()
+        if f.kind == "overlay" then W.close(f) end
+      elseif res then f.cdirty = true end
+    end
   end
   local function client(w, ev, t, b)
-    if not w.c.mouse then return end
+    if not w or w.closed or not w.c or not w.c.mouse then return end
     local bd, th = W.mets(w)
-    if w.c:mouse({t = t, x = ev.x - w.x - bd, y = ev.y - w.y - bd - th, btn = b or 0, mods = ev.mods, wheel = ev.wheel}) then w.cdirty = true end
+    local t0 = os.ms()
+    local ok, res = pcall(w.c.mouse, w.c, {t = t, x = ev.x - w.x - bd, y = ev.y - w.y - bd - th, btn = b or 0, mods = ev.mods, wheel = ev.wheel})
+    local dur = os.ms() - t0
+    if dur >= 35 and os.perf_mark then os.perf_mark("app:" .. (w.class or "mouse"), dur, t) end
+    if not ok then
+      W.log((w.class or "app") .. " mouse: " .. tostring(res))
+      I.cap = nil I.press = {}
+      collectgarbage()
+      if w.kind == "overlay" then W.close(w) end
+    elseif res then w.cdirty = true end
   end
   local function drag(ev)
     local d = I.drag
@@ -63,9 +86,14 @@ return function(W)
   end
   function I.mouse(ev)
     W.cursor_move(ev.x, ev.y)
-    if W.grab and W.grab.mouse and W.grab:mouse(ev) then return end
+    if W.grab and W.grab.mouse then
+      local ok, res = pcall(W.grab.mouse, W.grab, ev)
+      if not ok then W.log("grab mouse: " .. tostring(res)) W.grab = nil W.damage_all() return end
+      if res then return end
+    end
     if I.drag then
-      if ev.up ~= 0 or ev.btn == 0 then I.drag = nil I.press = {} else drag(ev) end
+      if (I.drag.w and I.drag.w.closed) or ev.up ~= 0 or ev.btn == 0 then I.drag = nil I.press = {}
+      else local ok, err = pcall(drag, ev) if not ok then W.log("drag: " .. tostring(err)) I.drag = nil I.press = {} end end
       return
     end
     local mods = ev.mods

@@ -19,7 +19,7 @@ function M.new(W, args)
     end
   else
     local seen = {}
-    for _, e in ipairs({{"Terminal", "cravgterm"}, {"Web", "cravgweb"}, {"Files", "cravgfm"}, {"Editor", "cravgedit"}, {"Paint", "cravgpaint"}, {"Settings", "cravgconf"}}) do
+    for _, e in ipairs({{"Terminal", "cravgterm"}, {"Web", "cravgweb"}, {"Files", "cravgfm"}, {"Editor", "cravgedit"}, {"Paint", "cravgpaint"}, {"TaskMgr", "cravgtask"}, {"Settings", "cravgconf"}}) do
       if fs.exists("/apps/" .. e[2]) then c.ent[#c.ent + 1] = {name = e[1], cmd = e[2]} seen[e[2]] = true end
     end
     for _, f in ipairs(fs.list("/apps") or {}) do
@@ -51,7 +51,7 @@ function M.new(W, args)
       end
     end
   end
-  function c:tick() return (os.ms() // 500) % 2 ~= (self.blink or 0) and (function() self.blink = (os.ms() // 500) % 2 return true end)() end
+  function c:tick() local b = (os.ms() // 500) % 2 if b ~= self.blink then self.blink = b return true end end
   function c:key(k, m, ev)
     if k == 27 then W.close(self.win) return true end
     if k == 10 then local it = self.shown[self.sel_i] W.close(self.win) if it then it.fn() end return true end

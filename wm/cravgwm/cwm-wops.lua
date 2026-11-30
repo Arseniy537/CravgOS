@@ -7,10 +7,16 @@ return function(W)
   function W.resize(w, cw, ch)
     cw, ch = U.clamp(cw, w.c.minw or 80, W.sw * 2), U.clamp(ch, w.c.minh or 40, W.sh * 2)
     if cw == w.cw and ch == w.ch then return end
+    local ow, oh = w.cw, w.ch
     W.dmg(w)
     w.cw, w.ch = cw, ch
-    surfaces(w)
-    if w.c.resize then w.c:resize(cw, ch) end
+    if not surfaces(w) then
+      w.cw, w.ch = ow, oh
+      surfaces(w)
+      W.dmg(w)
+      return
+    end
+    if w.c.resize then local ok, e = pcall(w.c.resize, w.c, cw, ch) if not ok then W.log("resize: " .. tostring(e)) end end
     W.dmg(w)
   end
   function W.maximize(w, on)
@@ -58,14 +64,21 @@ return function(W)
     W.focus_win(nil)
   end
   function W.close(w)
-    if w.c.close and w.c:close() == false then return end
+    if not w or w.closed then return end
+    if w.c and w.c.close then
+      local ok, res = pcall(w.c.close, w.c)
+      if not ok then W.log("close: " .. tostring(res)) elseif res == false then return end
+    end
+    w.closed = true
+    if W.input and W.input.drag and W.input.drag.w == w then W.input.drag = nil W.input.press = {} end
+    if W.input and W.input.cap == w then W.input.cap = nil end
     if W.focus == w then W.focus = nil end
     for i, v in ipairs(W.wins) do if v == w then table.remove(W.wins, i) break end end
     for i, v in ipairs(W.mru) do if v == w then table.remove(W.mru, i) break end end
     W.dmg(w)
     if w.kind == "desktop" then W.damage(0, 0, W.sw, W.sh) end
-    if W.comp and W.comp.closed(w) then w.fs = nil else if w.fs then gfx.free(w.fs) end end
-    if w.cs then gfx.free(w.cs) end
+    if W.comp and W.comp.closed(w) then w.fs = nil else if w.fs then gfx.free(w.fs) w.fs = nil end end
+    if w.cs then gfx.free(w.cs) w.cs = nil end
     if not W.focus then W.next_focus() end
   end
   function W.goto(n)

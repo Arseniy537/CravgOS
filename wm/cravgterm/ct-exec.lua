@@ -1,6 +1,6 @@
 --lua
 -- ct-exec - command routing for cravgterm (calls run_out from cravgterm.lua for os.exec allowlist)
-local GM = {fm = "cravgfm", edit = "cravgedit", paint = "cravgpaint", run = "cravgrun", bg = "cravgbg", web = "cravgweb", browse = "cravgweb", conf = "cravgconf", settings = "cravgconf"}
+local GM = {fm = "cravgfm", edit = "cravgedit", paint = "cravgpaint", run = "cravgrun", bg = "cravgbg", web = "cravgweb", browse = "cravgweb", conf = "cravgconf", settings = "cravgconf", task = "cravgtask", taskmgr = "cravgtask", cravgtask = "cravgtask", top = "cravgtask"}
 local TA = {luaide = 1, tetris = 1, calendar = 1, ["cwm-doc"] = 1, nim = 1, tower = 1, math = 1, dice = 1, fact = 1, bench = 1}
 local CO = {wm = 1, wmboot = 1, textboot = 1, reboot = 1, halt = 1, crashtest = 1, gui = 1, desktop = 1, gfx = 1}
 local CF = {termconf = "cravgterm.xml", config = "cravgterm.xml", fetchconf = "fetch.xml", webconf = "cravgweb.xml"}
@@ -27,9 +27,9 @@ return function(W, c, run_out, mod, line)
  if cmd == "clear" or cmd == "cls" then c.lines = {}
  elseif cmd == "exit" or cmd == "quit" then W.close(c.win)
  elseif cmd == "whoami" then if not run_out("whoami") and not run_out("user") then c:print("user") end
- elseif cmd == "ver" then if not run_out("ver") then c:print("Cravgos 0.9.2") end
+ elseif cmd == "ver" then if not run_out("ver") then c:print("Cravgos 0.9.3") end
  elseif cmd == "help" then
-  c:print("builtins: clear cls exit quit whoami ver help lua reconfig rctpl [NAME]\ngui: web [url] conf fm edit paint run bg termconf fetchconf webconf\ngames/tty: matrix snake guess rps luaide tetris calendar cwm-doc nim tower math\nshell: fastfetch ls cd cat cp mv rm tree df ping nslookup curl stas ...")
+  c:print("builtins: clear cls exit quit whoami ver help lua reconfig rctpl [NAME]\ngui: web [url] task conf fm edit paint run bg termconf fetchconf webconf\ngames/tty: matrix snake guess rps luaide tetris calendar cwm-doc nim tower math\nshell: fastfetch perf ls cd cat cp mv rm tree df ping nslookup curl stas ...")
  elseif CF[cmd] then
   if fs.exists("/apps/cravgedit") then W.run("cravgedit /etc/cravgwm/" .. CF[cmd]) else c:print("cravgedit not installed") end
  elseif cmd == "reconfig" then c:reload() W.reconf = true c:print("reconfigured")
@@ -46,7 +46,7 @@ return function(W, c, run_out, mod, line)
   local gm = mod("ct-games") if gm then gm.start(c, cmd) else c:print("ct-games missing") end
  elseif GM[cmd] then
   local app = GM[cmd]
-  if fs.exists("/apps/" .. app) or ((cmd == "web" or cmd == "browse" or cmd == "conf" or cmd == "settings") and ensure(app)) then
+  if fs.exists("/apps/" .. app) or ((cmd == "web" or cmd == "browse" or cmd == "conf" or cmd == "settings" or app == "cravgtask") and ensure(app)) then
    W.run(app .. (rest ~= "" and (" " .. rest) or ""))
   else c:print(app .. " not installed (run: stas install " .. app .. ")") end
  elseif cmd == "stas" then

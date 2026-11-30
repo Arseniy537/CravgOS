@@ -9,28 +9,33 @@
 
 #define IM_MAXW 78
 #define IM_MAXH (IMG_ROWS * 2)
-static u32 im_r[IM_MAXW * IM_MAXH] XBSS, im_g[IM_MAXW * IM_MAXH] XBSS, im_b[IM_MAXW * IM_MAXH] XBSS;
-static u16 im_n[IM_MAXW * IM_MAXH] XBSS;
+#define IM_GUI_MAXW 320
+#define IM_GUI_MAXH 192
+static u32 im_r[IM_GUI_MAXW * IM_GUI_MAXH] XBSS, im_g[IM_GUI_MAXW * IM_GUI_MAXH] XBSS, im_b[IM_GUI_MAXW * IM_GUI_MAXH] XBSS, im_a[IM_GUI_MAXW * IM_GUI_MAXH] XBSS;
+static u16 im_n[IM_GUI_MAXW * IM_GUI_MAXH] XBSS;
 static int im_w, im_h, im_ow, im_oh;
+static int im_capw = IM_MAXW, im_caph = IM_MAXH, im_alpha_mode;
 
 static int im_setup(int w, int h) {
     if (w < 1 || h < 1 || w > 16384 || h > 16384) return -2;
     im_w = w; im_h = h;
-    int ow = w < IM_MAXW ? w : IM_MAXW;
+    int mw = im_capw > 0 ? im_capw : IM_MAXW, mh = im_caph > 0 ? im_caph : IM_MAXH;
+    int ow = w < mw ? w : mw;
     int oh = (int)((u32)h * ow / w);
-    if (oh > IM_MAXH) { oh = IM_MAXH; ow = (int)((u32)w * oh / h); }
+    if (oh > mh) { oh = mh; ow = (int)((u32)w * oh / h); }
     if (ow < 1) ow = 1;
     if (oh < 1) oh = 1;
     im_ow = ow; im_oh = oh;
-    for (int i = 0; i < ow * oh; i++) { im_r[i] = im_g[i] = im_b[i] = 0; im_n[i] = 0; }
+    for (int i = 0; i < ow * oh; i++) { im_r[i] = im_g[i] = im_b[i] = im_a[i] = 0; im_n[i] = 0; }
     return 0;
 }
-static inline void im_px(int x, int y, int r, int g, int b) {
+static inline void im_pxa(int x, int y, int r, int g, int b, int a) {
     if (x < 0 || y < 0 || x >= im_w || y >= im_h) return;
     int i = (int)((u32)y * im_oh / im_h) * im_ow + (int)((u32)x * im_ow / im_w);
-    im_r[i] += r; im_g[i] += g; im_b[i] += b;
+    im_r[i] += r; im_g[i] += g; im_b[i] += b; im_a[i] += a;
     if (im_n[i] < 65535) im_n[i]++;
 }
+static inline void im_px(int x, int y, int r, int g, int b) { im_pxa(x, y, r, g, b, 255); }
 
 /* ================= inflate (zlib), потоковый ================= */
 struct ii_huff { u16 count[16]; u16 sym[288]; };
@@ -213,8 +218,11 @@ static void pn_emit(const u8 *r, int y) {
             else if (pn_ct == 4) { R = G = B = p[0]; A = p[sb]; }
             else { R = p[0]; G = p[sb]; B = p[2 * sb]; A = p[3 * sb]; }
         }
-        if (A < 255) { R = (R * A + 128 * (255 - A)) / 255; G = (G * A + 128 * (255 - A)) / 255; B = (B * A + 128 * (255 - A)) / 255; }
-        im_px(pn_x0 + i * pn_dx, oy, R, G, B);
+        if (im_alpha_mode) im_pxa(pn_x0 + i * pn_dx, oy, R, G, B, A);
+        else {
+            if (A < 255) { R = (R * A + 128 * (255 - A)) / 255; G = (G * A + 128 * (255 - A)) / 255; B = (B * A + 128 * (255 - A)) / 255; }
+            im_px(pn_x0 + i * pn_dx, oy, R, G, B);
+        }
     }
 }
 static void pn_sink(u8 b) {
@@ -624,6 +632,16 @@ static int img_decode(const u8 *d, int len) {
     if (len > 4 && d[0] == 0xFF && d[1] == 0xD8) return jpeg_decode(d, len);
     if (len > 6 && d[0] == 'G' && d[1] == 'I' && d[2] == 'F') return gif_decode(d, len);
     return -1;
+}
+static int img_decode_gui(const u8 *d, int len, int maxw, int maxh) {
+    if (maxw < 1) maxw = 1;
+    if (maxw > IM_GUI_MAXW) maxw = IM_GUI_MAXW;
+    if (maxh < 1) maxh = 1;
+    if (maxh > IM_GUI_MAXH) maxh = IM_GUI_MAXH;
+    im_capw = maxw; im_caph = maxh; im_alpha_mode = 1;
+    int r = img_decode(d, len);
+    im_capw = IM_MAXW; im_caph = IM_MAXH; im_alpha_mode = 0;
+    return r;
 }
 static const char *img_err_str(int e) {
     return e == -1 ? "unsupported image format" : e == -3 ? "image too large" : "damaged image";
