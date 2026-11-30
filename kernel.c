@@ -675,6 +675,8 @@ static int disk_load(void) {
         if (calc_checksum(fsdata, sizeof fsdata) != sp->data_crc) return 0;
     } else return 0;
 
+    if (((const struct fsnode *)sec_buf)[0].used != 1 || ((const struct fsnode *)sec_buf)[0].dir != 1 || ((const struct fsnode *)sec_buf)[0].parent != 0) return 0;
+
     disk_loading = 1;
     for (unsigned i = 0; i < sizeof fsn; i++) ((u8 *)fsn)[i] = sec_buf[i];
     fs_cwd = 0;
@@ -813,6 +815,18 @@ static void fetch(void) {
         " +--------+ ",
         "            "
     };
+    static const char *const logo_279[10] = {
+        " ____  ____   ___  _   _  ____ ",
+        "/ ___||  _ \\ / _ \\| | | |/ ___|",
+        "| |   | |_)|/ /_\\ \\ \\_/ | |  _ ",
+        "| |___|  _ <|  _  |\\   /| |_| |",
+        "\\____/|_| \\_\\_| |_| \\_/  \\____|",
+        "               ____   ____     ",
+        "              / __ \\ / ___|    ",
+        "-- by 279 -- | |  | |\\___ \\    ",
+        "             | |__| | ___) |   ",
+        "              \\____/ |____/    "
+    };
     char f_logo[16] = "cravgos";
     char f_os[48] = "Cravgos 0.9.3 x86_64";
     char f_show[128] = "os,kernel,uptime,shell,display,cpu,memory,network,files,palette";
@@ -834,6 +848,7 @@ static void fetch(void) {
     const char *const *lg = logo_crav; int lrows = 8; const char *lpad = "                ";
     if (streq(f_logo, "mini")) { lg = logo_mini; lrows = 4; lpad = "          "; }
     else if (streq(f_logo, "box")) { lg = logo_box; lrows = 6; lpad = "            "; }
+    else if (streq(f_logo, "279") || streq(f_logo, "cravg279")) { lg = logo_279; lrows = 10; lpad = "                               "; }
     else if (streq(f_logo, "none")) { lg = 0; lrows = 0; lpad = ""; }
 
     u8 sec[13]; int ns = 0;
@@ -3586,8 +3601,8 @@ static int lua_run_tty(const char *cmdline);
 static u8 *lua_vm_save_ptr(int depth) {
     u32 mb = mem_mib();
     if ((uintptr_t)__bigbss_end > 0x900000u) return 0;
-    if (depth == 1 && mb >= 12u) return (u8 *)0x900000;
-    if (depth == 2 && mb >= 16u) return (u8 *)0xC00000;
+    if (depth == 1 && mb >= 14u) return (u8 *)0x9A0000;
+    if (depth == 2 && mb >= 17u) return (u8 *)0xCA0000;
     return 0;
 }
 /* пиксельная графика: gfx.h (поверхности, примитивы), luagfx.h (функции для Lua), fbcon.h (консоль поверх пикселей) */
@@ -4071,7 +4086,7 @@ void exception_handler(struct exc_frame *f) {
     while (key_poll() < 0) __asm__ volatile("pause");
     depth = 0;
     color = th->base; clear(); cursor_show();
-    __asm__ volatile("movq $0x800000, %%rsp\n\tcall shell_main\n" : : : "memory");
+    __asm__ volatile("movq $0x980000, %%rsp\n\tcall shell_main\n" : : : "memory");
     for (;;) __asm__ volatile("hlt");
 }
 
@@ -4196,7 +4211,7 @@ void kmain(void) {
         "  <bookmark path=\"/docs\"/>\n"
         "</cravgfm>\n");
     need_save |= write_if_missing("/etc/cravgwm/fetch.xml",
-        "<!-- Cravgos fastfetch (logo: cravgos|mini|box|none, VGA colors 1..15, show sections) -->\n"
+        "<!-- Cravgos fastfetch (logo: cravgos|279|mini|box|none, VGA colors 1..15, show sections) -->\n"
         "<fetch logo=\"cravgos\" logocolor=\"11\" keycolor=\"14\" titlecolor=\"10\" valcolor=\"7\" osname=\"Cravgos 0.9.3 x86_64\" show=\"os,kernel,uptime,shell,display,cpu,memory,network,files,palette\"/>\n");
     need_save |= write_if_missing("/etc/cravgwm/cravgweb.xml",
         "<!-- Cravgos Web Browser (homepage, hex colors, scale, bookmarks) -->\n"

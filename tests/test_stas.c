@@ -220,6 +220,15 @@ int main(void) {
     /* слишком длинный скрипт */
     { char big[FS_FSZ]; int n = 0; for (int i = 0; i < 200; i++) { big[n++] = 'e'; big[n++] = '\n'; } big[n] = 0; script("t9", big); CHECK(play("t9", 0, 0)); CHECK(HAS("too long")); }
 
+    /* встроенный офлайн-репозиторий (включая сжатые WM-пакеты) */
+    {
+        fs_init();
+        sh("stas repo offline");
+        sh("stas update"); CHECK(HAS("Index updated: 27 packages"));
+        sh("stas install cravgtask"); CHECK(HAS("Installed cravgtask") && HAS("sha256 ok"));
+        CHECK(stas_node("cravgtask") >= 0 && stas_node("ctk-ui") >= 0);
+    }
+
     /* RAMFS: 64 узла - установка при переполнении сообщает об ошибке, а не падает */
     printf("test_stas: OK\n");
     return 0;

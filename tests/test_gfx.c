@@ -19,6 +19,7 @@ static void reboot(void) {}
 static int stas_try_app(const char *c) { (void)c; return 0; }
 static void stas_install(const char *name) { (void)name; }
 static void stas_update(void) {}
+static void stas_wm_offline(const char *const *p, unsigned n) { (void)p; (void)n; }
 #include "../fbcon.h"
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n  out=[%s]\n", __LINE__, #c, out); fails++; } } while (0)

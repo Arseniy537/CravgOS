@@ -16,7 +16,7 @@ local CFGS = {
   {"cravgcomp.xml", "Compositor shadows, fade and opacity"},
   {"cravgrun.xml", "App launcher modes, size and entries"}
 }
-local LOGOS = {"cravgos", "mini", "box", "none"}
+local LOGOS = {"cravgos", "279", "mini", "box", "none"}
 
 function M.new(W, args)
   local U = W.u
@@ -74,7 +74,7 @@ function M.new(W, args)
         data = data:gsub("<fetch", '<fetch logo="' .. logo .. '"', 1)
       end
     else
-      data = '<fetch logo="' .. logo .. '" logocolor="11" keycolor="14" titlecolor="10" valcolor="7" osname="Cravgos 0.9.2 x86_64" show="os,kernel,uptime,shell,display,cpu,memory,network,files,palette"/>\n'
+      data = '<fetch logo="' .. logo .. '" logocolor="11" keycolor="14" titlecolor="10" valcolor="7" osname="Cravgos 0.9.3 x86_64" show="os,kernel,uptime,shell,display,cpu,memory,network,files,palette"/>\n'
     end
     if not fs.exists("/etc") then fs.mkdir("/etc") end
     if not fs.exists("/etc/cravgwm") then fs.mkdir("/etc/cravgwm") end

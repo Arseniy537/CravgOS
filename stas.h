@@ -463,14 +463,42 @@ static void stas_repo_get(char *out, int max) {
     while (n > 0 && out[n - 1] == '/') n--;
     out[n] = 0;
 }
+static int stas_lz_dec(const u8 *src, int clen, char *dst, int rlen) {
+    int sp = 0, dp = 0;
+    while (sp < clen && dp < rlen) {
+        u8 fl = src[sp++];
+        for (int b = 0; b < 8 && sp < clen && dp < rlen; b++) {
+            if (!(fl & (1 << b))) dst[dp++] = (char)src[sp++];
+            else {
+                if (sp + 1 >= clen) return -1;
+                u8 a = src[sp++], c = src[sp++];
+                int len = (a >> 3) + 3, dist = ((a & 7) << 8) | c;
+                if (dist <= 0 || dist > dp) return -1;
+                while (len-- && dp < rlen) { dst[dp] = dst[dp - dist]; dp++; }
+            }
+        }
+    }
+    dst[dp] = 0;
+    return dp == rlen ? 0 : -1;
+}
+static int stas_force_offline;
 static int stas_offline_get(const char *file, const char **b, int *n) {
     if (streq(file, "index.txt")) {
         static char off_idx[FS_FSZ + 1] XBSS; int m = 0; off_idx[0] = 0;
         stas_cat(off_idx, &m, sizeof off_idx, STAS_OFFLINE_INDEX); stas_cat(off_idx, &m, sizeof off_idx, STAS_LUA_INDEX);
         *b = off_idx; *n = m; return 0;
     }
-    for (int q = 0; q < STAS_LUA_NPKGS; q++)
-        if (streq(file, STAS_LUA_PKGS[q].file)) { *b = STAS_LUA_PKGS[q].data; *n = slen(*b); return 0; }
+    for (int q = 0; q < STAS_LUA_NPKGS; q++) {
+        if (streq(file, STAS_LUA_PKGS[q].file)) {
+            if (STAS_LUA_PKGS[q].clen > 0) {
+                static char stas_off_dec[80000] XBSS;
+                if (STAS_LUA_PKGS[q].rlen >= (int)sizeof stas_off_dec) return -1;
+                if (stas_lz_dec((const u8 *)STAS_LUA_PKGS[q].data, STAS_LUA_PKGS[q].clen, stas_off_dec, STAS_LUA_PKGS[q].rlen) < 0) return -1;
+                *b = stas_off_dec; *n = STAS_LUA_PKGS[q].rlen; return 0;
+            }
+            *b = (const char *)STAS_LUA_PKGS[q].data; *n = STAS_LUA_PKGS[q].rlen; return 0;
+        }
+    }
     if (streq(file, "bench.stp")) { *b = STAS_PKG_BENCH; *n = slen(*b); return 0; }
     if (streq(file, "math.stp")) { *b = STAS_PKG_MATH; *n = slen(*b); return 0; }
     if (streq(file, "dice.stp")) { *b = STAS_PKG_DICE; *n = slen(*b); return 0; }
@@ -483,7 +511,7 @@ static int stas_offline_get(const char *file, const char **b, int *n) {
 static int stas_get(const char *file, const char **b, int *n) {
     char url[256], repo[200]; int k = 0; url[0] = 0;
     stas_repo_get(repo, sizeof repo);
-    if (streq(repo, "offline") || streq(repo, "builtin")) {
+    if (stas_force_offline || streq(repo, "offline") || streq(repo, "builtin")) {
         if (stas_offline_get(file, b, n) == 0) return 0;
         stas_err = "package not in offline repository";
         return -1;
@@ -726,6 +754,12 @@ static void stas_install(const char *name) {
     stas_install_depth--;
     stas_nosync = prev_ns;
     if (stas_install_depth == 0 && !stas_nosync && stas_dirty) { fs_sync(); stas_dirty = 0; }
+}
+static void stas_wm_offline(const char *const *pkgs, unsigned n) {
+    stas_force_offline = 1;
+    stas_update();
+    for (unsigned i = 0; i < n; i++) stas_install(pkgs[i]);
+    stas_force_offline = 0;
 }
 static void stas_remove(const char *name) {
     if (streq(name, "wm")) name = "cravgwm";

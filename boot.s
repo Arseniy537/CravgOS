@@ -112,7 +112,7 @@ mb_long_entry:
     movw %ax, %ss
     movw %ax, %fs
     movw %ax, %gs
-    movq $0x800000, %rsp
+    movq $0x980000, %rsp
     subq $40, %rsp
     cld
 

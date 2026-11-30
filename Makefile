@@ -31,6 +31,7 @@ repo:
 
 cravgos.elf: boot_iso.o kernel.o linker_iso.ld
 	ld $(LDFLAGS) -T linker_iso.ld -o $@ boot_iso.o kernel.o
+	$(PYTHON) -c "import subprocess,re; h=subprocess.check_output(['objdump','-h','$@'],text=True); m={n:int(sz,16)+int(vma,16) for n,sz,vma in re.findall(r'\.(\w+)\s+([0-9a-f]+)\s+([0-9a-f]+)',h)}; assert m['bss']<0x90000 and m['bigbss']<0x900000, f'section overflow: {m}'"
 cravgos.img: cravgos.elf
 	objcopy -O binary -R .bigbss -R .reloc $< $@
 cravgos.iso: cravgos.img mkiso.py bootx64.efi

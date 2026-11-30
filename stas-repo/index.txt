@@ -2,7 +2,7 @@ bench aef6d32dc1ad8bf1a1c902ac8baf446b1ef31690f2da238826d547f7db584ec3 402 CPU p
 calendar cd685a444ec30d76754549ccd01b4d499cc0b03785d8714e74f902eb4f1db1d1 2041 month calendar: arrows move, t today, g go to, q quit
 cravgbar 3fccb4522a9c3a7919c04bcdd31bfe444e7cda7dc6c782abe67645f1008eb409 5363 panel in the style of tint2: launchers, desktops, taskbar, clock. Config: /etc/cravgwm/cravgbar.xml
 cravgbg b1fe930a0381c7b60f7d394eb2beca8d1c5363f7bbccd5cf0af862f8f98ce5ef 4894 wallpaper in the style of feh: solid, gradient, pattern, BMP image, live switching. Config: /etc/cravgwm/cravgbg.xml
-cravgconf 9c3dadb739e13b4a01005648b2174cfd23abfe559f68a02145e66f8d639d5747 7918 settings center for Cravgos configs, themes, wallpaper and fetch. Config: none
+cravgconf 135d15c51dc46f7e0be31b029fab132f512d5281e5593b4270bec42f9cbf4c27 7925 settings center for Cravgos configs, themes, wallpaper and fetch. Config: none
 cravgedit 2a6e3e9e2974904c0bdb7babd57440310d6e3942606ff534063b73ca87804777 13700 multi-line GUI text viewer and editor with clipboard. Config: /etc/cravgwm/cravgedit.xml
 cravgfm 2b1adde7036e7372df5766d767f37590dcfd7a9c3022eb3acbd46df6234234e8 8198 file manager: browse, edit, create, wallpaper. Config: /etc/cravgwm/cravgfm.xml
 cravgpaint a16afe644676dc39681386b23bc5d7ee0f9a49d3613f709c8b68d1253a52a29c 11522 simple 16-color indexed BMP Paint program. Config: /etc/cravgwm/cravgpaint.xml

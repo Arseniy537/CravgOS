@@ -551,7 +551,7 @@ static int jpeg_decode(const u8 *d, int len) {
 }
 
 /* ================= GIF (первый кадр) ================= */
-static u16 ig_pre[4096]; static u8 ig_suf[4096], ig_stk[4097];
+static u16 ig_pre[4096] XBSS; static u8 ig_suf[4096] XBSS, ig_stk[4097] XBSS;
 static const u8 *ig_d; static int ig_len, ig_p, ig_rem;
 static int ig_byte(void) {
     if (ig_rem == 0) { if (ig_p >= ig_len) return -1; ig_rem = ig_d[ig_p++]; if (!ig_rem) return -1; }

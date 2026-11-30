@@ -379,7 +379,7 @@ long_entry:
     movw %ax, %fs
     movw %ax, %gs
     movw %ax, %ss
-    movq $0x800000, %rsp
+    movq $0x980000, %rsp
     subq $40, %rsp
     cld
 
