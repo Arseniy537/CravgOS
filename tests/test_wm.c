@@ -65,6 +65,19 @@ static void chk_ap_fm(void) { ap_checks++; ok_(log_px() == 0, "no errors logged 
 static void chk_ap_run(void) { ap_checks++; ok_(log_px() == 0, "no errors logged (launcher)", 0, 0); }
 static void chk_ap_menu(void) { ap_checks++; ok_(log_px() == 0, "no errors logged (menu)", 0, 0); ok_(lfb_px(950, 211) != 0x101820, "menu painted", 950, 211); }
 static void chk_ap_end(void) { ap_checks++; ok_(log_px() == 0, "no errors logged (end)", 0, 0); }
+static void chk_ap_kvak_title(void) {
+    ap_checks++;
+    ok_(log_px() == 0, "no errors logged (kvak title)", 0, 0);
+}
+static void chk_ap_kvak_play(void) {
+    ap_checks++;
+    ok_(log_px() == 0, "no errors logged (kvak play)", 0, 0);
+    int bgpx = 0;
+    for (int y = 0; y < 740; y += 2) for (int x = 0; x < 1024; x += 2) {
+        if (lfb_px(x, y) == 0x050810) bgpx++;
+    }
+    ok_(bgpx > 50000, "kvak native window rendered", 0, 0);
+}
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     fs_init(); if (env_init() < 0) { puts("env_init failed"); return 1; }
@@ -187,9 +200,14 @@ int main(int argc, char **argv) {
     /* ---- встроенная конфигурация по умолчанию (без файлов в /etc/cravgwm/) ---- */
     int rci = fs_resolve("/etc/cravgwm/rc.xml"); if (rci >= 0) fs_remove(rci);
     int mni = fs_resolve("/etc/cravgwm/menu.xml"); if (mni >= 0) fs_remove(mni);
-    sc_reset(); shot_nn = 0;
+    install_bundle("glyphe.stp"); install_bundle("kvak.stp");
+    sc_reset(); shot_nn = 0; ap_checks = 0;
     sW(30);
     sK(10, 8); sW(3);                          /* Super+Return: терминал */
+    sT("kvak"); sK(10, 0); sW(20); sS("ap7_kvak_title"); sF(chk_ap_kvak_title); /* запуск kvak как отдельного нативного окна WM */
+    sK(32, 0); sW(40); sS("ap8_kvak_play"); sF(chk_ap_kvak_play);             /* Space: старт игры KVAK */
+    sK(0x104, 0); sW(25);                      /* Right: движение и тики физики */
+    sK('q', 0); sW(3); sK('q', 0); sW(3);     /* Q: выход в меню, Q: закрыть окно KVAK */
     sK('e', 8); sW(3);                           /* Super+E: cravgfm */
     sK('d', 8); sW(3); sK(27, 0); sW(2);        /* Super+D: лаунчер, Esc: закрыть */
     sK(0x113, 4); sW(2);                        /* Alt+F4: закрыть активное окно */
@@ -197,6 +215,7 @@ int main(int argc, char **argv) {
     run_at("cravgwm");
     CHECK(!strstr(out, "lua: ") && !strstr(out, "error"));
     CHECK(log_px() == 0);
+    CHECK(ap_checks == 2);
 
     if (fails) { printf("test_wm: %d FAILED\n", fails); return 1; }
     printf("test_wm: OK\n");

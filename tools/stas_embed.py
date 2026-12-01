@@ -83,7 +83,7 @@ for f in sorted(os.listdir(d)):
                 desc = m.group(1).strip()
                 break
     idx.append('%s %s %d %s' % (name, hashlib.sha256(data).hexdigest(), len(data), desc))
-    if is_bun:
+    if is_bun or len(data) > 1024:
         comp = lz_comp(data)
         pk.append((f, comp, len(comp), len(data), True))
     else:

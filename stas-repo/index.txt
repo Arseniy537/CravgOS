@@ -14,7 +14,9 @@ cravgwm c8ee7673312d2f145e862133811aef94faa87e2e0f5a468560410f7d0fb246aa 71537 f
 cwm-doc 1325ba406b41c5d168813ac729888401ba4dd1a426e7f68523e69adbd74c0331 5840 reference for cravgwm config, apps, templates and telemetry (run in text console: cwm-doc)
 dice b13b8850fb694b72cca438ccae1ec3d6193c780c1e40fa52edb988d41874a746 846 Roll the dice against the computer!
 fact a719ae5713ec3166dd71a0818b8676d1da21502372f570b8a749159928c7713e 288 Calculate factorial n!
+glyphe 0629eb853d2af51f9a13dd8e46024195059928a7b90748846134f6a645271b3a 15050 lightweight 2D ASCII game engine for CravgOS (fixed-point 1000=1 tile, byte cells)
 guess e3e3986fbf35f0230b2f4754d5b5bac3dbd044e1deda37eb190598e5785ae60b 384 Guess the number (1-100)
+kvak cfe0514cd9667e7af7fc6ba4fd323ada80d30a161c2dddc1f2944d0fd153127c 8864 frog platformer on the GLYPHE engine (native WM window or terminal)
 luaide-help 36001b480e4a53b538e97ad51a83a8e9f9c128d2d97a1703d1182c67339ce1fe 1633 Lua reference pages (module of luaide)
 luaide-hl 5d18db24846b25bdd01b7dbe8423a67b57ce7e171098b1d483d3e53c9060e153 1157 syntax highlighter (module of luaide)
 luaide-repl e2328739fd0cd03d4e8ff65d0d427c623ac6b5b9aef8e955eba655ac9f57ae40 878 interactive Lua console (module of luaide)
