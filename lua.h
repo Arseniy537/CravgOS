@@ -94,10 +94,29 @@ static void lerr(const char *a) { lerr3(a, 0, 0); }
 struct gch { u32 size; u8 kind, flags, pad[2]; };            /* заголовок блока: 8 байт, блоки кратны 16 */
 enum { GK_FREE, GK_STR, GK_VALS, GK_TAB, GK_CLO, GK_BOX, GK_AST };
 #define GC_NIL 0xFFFFFFFFu
-static u8 lua_heap[LUA_HEAP_SIZE] LUA_HEAP_ATTR __attribute__((aligned(16)));
-static u32 gc_bm[LUA_HEAP_SIZE / 16 / 32 + 1] LUA_HEAP_ATTR;  /* бит на начало каждого блока */
-static u32 lua_top, gc_free, gc_ms[2048] LUA_HEAP_ATTR, gc_msn, gc_ovf;
+static u8 lua_heap_def[LUA_HEAP_SIZE] LUA_HEAP_ATTR __attribute__((aligned(16)));
+static u32 gc_bm_def[LUA_HEAP_SIZE / 16 / 32 + 1] LUA_HEAP_ATTR; /* бит на начало каждого блока */
+static u8 *lua_heap = lua_heap_def;
+static u32 *gc_bm = gc_bm_def;
+static u32 lua_heap_sz = LUA_HEAP_SIZE;
+static u32 lua_bm_words = (u32)(sizeof gc_bm_def / sizeof gc_bm_def[0]);
+static u32 lua_top, gc_free, gc_ms[16384] LUA_HEAP_ATTR, gc_msn, gc_ovf;
 static u32 gc_count, gc_total_ms, gc_max_ms, gc_last_ms;       /* число и время сборок */
+static void lua_set_arena(u8 *mem, u32 total_bytes) {
+    if (!mem || total_bytes < 65536u) return;
+    uintptr_t a0 = ((uintptr_t)mem + 15u) & ~(uintptr_t)15u;
+    u32 adj = (u32)(a0 - (uintptr_t)mem);
+    if (total_bytes <= adj + 65536u) return;
+    u32 rem = total_bytes - adj;
+    u32 bmw = rem / 512u + 4u;
+    u32 bm_bytes = (bmw * 4u + 15u) & ~15u;
+    if (rem <= bm_bytes + 32768u) return;
+    gc_bm = (u32 *)a0;
+    lua_bm_words = bm_bytes / 4u;
+    lua_heap = (u8 *)(a0 + bm_bytes);
+    lua_heap_sz = (rem - bm_bytes) & ~15u;
+    lua_top = 0; gc_free = GC_NIL;
+}
 static void *lgalloc(u32 n, u8 kind);
 static void *lperm(u32 n) { return lgalloc(n, GK_AST); }      /* объекты разбора: AST, прототипы, переменные */
 static struct gch *gc_h(u32 off) { return (struct gch *)(lua_heap + off); }
@@ -174,7 +193,9 @@ __attribute__((noinline)) static void lua_gc(void) {
     for (int i = 0; i < L.sp + 1 && i < LUA_STACKN; i++) gc_markv(lua_stk[i]);
     gc_scan_stack();
     gc_drain();
-    for (u32 i = 0; i < sizeof gc_bm / sizeof gc_bm[0]; i++) gc_bm[i] = 0;   /* сборка: склеиваем свободные участки */
+    u32 clw = (lua_top >> 9) + 2u;
+    if (clw > lua_bm_words) clw = lua_bm_words;
+    for (u32 i = 0; i < clw; i++) gc_bm[i] = 0;   /* сборка: склеиваем свободные участки */
     gc_free = GC_NIL;
     u32 tail = GC_NIL, run = GC_NIL, off = 0;
     while (off < lua_top) {
@@ -232,7 +253,7 @@ static void *lgalloc(u32 n, u8 kind) {
             }
             prev = cur; cur = next;
         }
-        if (lua_top + need <= LUA_HEAP_SIZE) {
+        if (lua_top + need <= lua_heap_sz) {
             struct gch *h = gc_h(lua_top); h->size = need; h->kind = kind; h->flags = 0; gc_bmset(lua_top);
             u8 *pl = lua_heap + lua_top + 8; for (u32 i = 0; i < need - 8; i++) pl[i] = 0;
             lua_top += need;
@@ -1472,7 +1493,7 @@ static int lcfn(int id, struct lval *a, int n) {
             for (int i = 0; i < 200; i++) emsg_keep[i] = L.emsg[i];
             lclearerr();
             L.sp = sp0; L.depth = d0; L.chunk = ch0; L.line = ln0;
-            if (lua_top + 1024 > LUA_HEAP_SIZE) lua_gc();
+            if (lua_top + 1024 > lua_heap_sz && gc_free == GC_NIL) lua_gc();
             struct lval m = had_errv ? errv_keep : lcstr_v(emsg_keep);
             L.rv[0] = lbool_v(0); L.rv[1] = m; return 2;
         }
@@ -1790,7 +1811,7 @@ static void lua_regfn(const char *lib, const char *name, int id) {      /* за�
 static void lua_init(void) {
     lua_top = 0; gc_free = GC_NIL; gc_msn = 0; gc_ovf = 0;
     gc_count = 0; gc_total_ms = 0; gc_max_ms = 0; gc_last_ms = 0;
-    for (u32 i = 0; i < sizeof gc_bm / sizeof gc_bm[0]; i++) gc_bm[i] = 0;
+    for (u32 i = 0; i < lua_bm_words; i++) gc_bm[i] = 0;
     L.globals = 0; L.strlib = 0; L.s_index = 0;
     for (int i = 0; i < LUA_MAXRET; i++) L.rv[i] = LNIL;
     L.sp = L.depth = L.line = L.err = L.nrv = L.interrupted = 0; L.errv = LNIL; L.chunk = 0; L.steps = 0; L.since_key = 0; L.npend = 0;
@@ -1823,14 +1844,15 @@ static int lua_run_src(const char *src, int len, const char *chunk) {
 #ifdef LUA_VM_SAVE_PTR
         sv = LUA_VM_SAVE_PTR(lua_running);
 #endif
-        if (!sv || lua_top > LUA_HEAP_SIZE) { puts("lua: cannot run nested Lua VM\n"); return 1; }
+        if (!sv || lua_top > lua_heap_sz) { puts("lua: cannot run nested Lua VM\n"); return 1; }
         u8 *p = sv;
         const u8 *sL = (const u8 *)&L;
         for (u32 i = 0; i < sizeof L; i++) *p++ = sL[i];
         const u8 *sS = (const u8 *)lua_stk;
         for (u32 i = 0; i < sizeof lua_stk; i++) *p++ = sS[i];
         const u8 *sB = (const u8 *)gc_bm;
-        for (u32 i = 0; i < sizeof gc_bm; i++) *p++ = sB[i];
+        u32 bm_sz = lua_bm_words * 4u;
+        for (u32 i = 0; i < bm_sz; i++) *p++ = sB[i];
         const u8 *sX = (const u8 *)lua_xreg;
         for (u32 i = 0; i < sizeof lua_xreg; i++) *p++ = sX[i];
         saved_top = lua_top; saved_free = gc_free; saved_gcc = gc_count;
@@ -1862,7 +1884,8 @@ static int lua_run_src(const char *src, int len, const char *chunk) {
         u8 *dS = (u8 *)lua_stk;
         for (u32 i = 0; i < sizeof lua_stk; i++) dS[i] = *p++;
         u8 *dB = (u8 *)gc_bm;
-        for (u32 i = 0; i < sizeof gc_bm; i++) dB[i] = *p++;
+        u32 bm_sz = lua_bm_words * 4u;
+        for (u32 i = 0; i < bm_sz; i++) dB[i] = *p++;
         u8 *dX = (u8 *)lua_xreg;
         for (u32 i = 0; i < sizeof lua_xreg; i++) dX[i] = *p++;
         lua_top = saved_top; gc_free = saved_free; gc_count = saved_gcc;

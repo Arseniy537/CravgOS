@@ -31,7 +31,11 @@ function M.new(W, args)
 
   local function sample()
     c.perf = os.perf and os.perf() or {}
-    c.evs = os.perf_events and os.perf_events() or {}
+    local sc = c.perf.spike_count or 0
+    if sc ~= c.ev_sc or c.tab == "spikes" or not c.evs then
+      c.evs = os.perf_events and os.perf_events() or {}
+      c.ev_sc = sc
+    end
     c.fidx = (c.fidx % 50) + 1
     fhist[c.fidx] = c.perf.frame_ms or 0
     lhist[c.fidx] = c.perf.lua_used or 0

@@ -59,23 +59,33 @@ static void gfx_boot(void) {
     u32 base = *(const u32 *)(fbinfo + 4), pitch = *(const u16 *)(fbinfo + 12);
     int w = *(const u16 *)(fbinfo + 8), h = *(const u16 *)(fbinfo + 10);
     if (base < 0x100000u || w < 320 || h < 200 || w > 4096 || h > 4096 || pitch < (u32)w * 4u) return;
-    u32 mb = mem_mib();
-    if (mb < 40) return;                               /* на поверхности нужно >= 16 МиБ после 16 МиБ ядра и запаса сверху */
-    u32 reserve = (mb <= 96u) ? 8u : 4u;
-    if (mb <= 16u + reserve) return;
-    u32 avail_mb = mb - 16u - reserve;
-    if (avail_mb < 16u) return;
-    if (avail_mb > 96u) avail_mb = 96u;
-    u32 avail = avail_mb * 1024u * 1024u;
+    u8 *arena = (u8 *)0x1000000;
+    u32 avail = 0;
+#ifdef HI_GX_ARENA
+    if (hi_gx_bytes >= 16u * 1024u * 1024u) {
+        arena = (u8 *)hi_gx_base;
+        avail = hi_gx_bytes;
+    } else
+#endif
+    {
+        u32 mb = mem_mib();
+        if (mb < 40) return;                           /* на поверхности нужно >= 16 МиБ после 16 МиБ ядра и запаса сверху */
+        u32 reserve = (mb <= 96u) ? 8u : 4u;
+        if (mb <= 16u + reserve) return;
+        u32 avail_mb = mb - 16u - reserve;
+        if (avail_mb < 16u) return;
+        if (avail_mb > 96u) avail_mb = 96u;
+        avail = avail_mb * 1024u * 1024u;
+    }
     u64 lfb_end = (u64)base + (u64)pitch * (u64)h;
-    if ((u64)base < (u64)0x1000000u + (u64)avail && lfb_end > (u64)0x1000000u) return;
+    if ((u64)base < (u64)(uintptr_t)arena + (u64)avail && lfb_end > (u64)(uintptr_t)arena) return;
     vga = vga_mem;
     for (int i = 0; i < W * H; i++) vga_mem[i] = (0x0E << 8) | ' ';
     int nz = 0;
     for (int i = 0; i < 4096; i++) { gx_font[i] = romfont[i]; if (romfont[i]) nz++; }
     gx_font_ok = nz > 200;
     for (int i = 0; i < CYR_N; i++) for (int r = 0; r < 16; r++) gx_font[cyr_code[i] * 16 + r] = cyr_font[i][r];
-    if (gx_setup((u8 *)(uintptr_t)base, pitch, w, h, fbinfo[15], fbinfo[16], fbinfo[17], (u8 *)0x1000000, avail) < 0) return;
+    if (gx_setup((u8 *)(uintptr_t)base, pitch, w, h, fbinfo[15], fbinfo[16], fbinfo[17], arena, avail) < 0) return;
     fbc_scale = 1;
     while (w >= 640 * (fbc_scale + 1) && h >= 400 * (fbc_scale + 1)) fbc_scale++;
     fbc_ox = (w - 640 * fbc_scale) / 2; fbc_oy = (h - 400 * fbc_scale) / 2;

@@ -148,7 +148,7 @@ static void pf_mem_kib(u32 *lu, u32 *lf, u32 *lfl, u32 *lt, u32 *gu, u32 *gtot, 
     *lu = ub / 1024u;
     *lfl = flb / 1024u;
     *lt = lua_top / 1024u;
-    *lf = (LUA_HEAP_SIZE > ub ? LUA_HEAP_SIZE - ub : 0u) / 1024u;
+    *lf = (lua_heap_sz > ub ? lua_heap_sz - ub : 0u) / 1024u;
     u32 gfb = gx_free_bytes();
     *gtot = gx_memsz / 1024u;
     *gf = gfb / 1024u;
@@ -214,7 +214,7 @@ static int perf_format_dump(char *out, int max) {
     pf_apnd(out, &n, max, "\nMEM ram="); pf_apnd_u(out, &n, max, PERF_RAM_USED_KIB());
     pf_apnd(out, &n, max, "K/"); pf_apnd_u(out, &n, max, PERF_RAM_TOTAL_MIB());
     pf_apnd(out, &n, max, "M lua="); pf_apnd_u(out, &n, max, lu);
-    pf_apnd(out, &n, max, "/"); pf_apnd_u(out, &n, max, LUA_HEAP_SIZE / 1024u);
+    pf_apnd(out, &n, max, "/"); pf_apnd_u(out, &n, max, lua_heap_sz / 1024u);
     pf_apnd(out, &n, max, "K(top="); pf_apnd_u(out, &n, max, lt);
     pf_apnd(out, &n, max, "K,free="); pf_apnd_u(out, &n, max, lf);
     pf_apnd(out, &n, max, "K,gc="); pf_apnd_u(out, &n, max, gc_count);
@@ -308,7 +308,7 @@ static int lua_ext(int id, struct lval *a, int n) {
         lsetfield(t, "peak_gc_ms", lint_v((lint)gc_max_ms));
         lsetfield(t, "spike_count", lint_v((lint)pf_spike_cnt));
         lsetfield(t, "lua_used", lint_v((lint)lu));
-        lsetfield(t, "lua_max", lint_v((lint)(LUA_HEAP_SIZE / 1024u)));
+        lsetfield(t, "lua_max", lint_v((lint)(lua_heap_sz / 1024u)));
         lsetfield(t, "lua_free", lint_v((lint)lf));
         lsetfield(t, "lua_freelist", lint_v((lint)lfl));
         lsetfield(t, "lua_top", lint_v((lint)lt));

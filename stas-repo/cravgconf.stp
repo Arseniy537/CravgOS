@@ -1,5 +1,5 @@
 --stas-bundle
-@@ cravgconf 7892
+@@ cravgconf 8190
 --lua
 --needs cravgwm
 --members 
@@ -70,11 +70,18 @@ function M.new(W, args)
   local function set_fetch_logo(logo)
     local p = "/etc/cravgwm/fetch.xml"
     local data = fs.read(p)
-    if data and data:find("<fetch", 1, true) then
-      if data:find('logo="[^"]*"') then
-        data = data:gsub('logo="[^"]*"', 'logo="' .. logo .. '"', 1)
+    local t0, t1
+    if data then t0, t1 = data:find("<fetch", 1, true) end
+    if t0 and t1 then
+      local p0, p1 = data:find('logo="', t0, true)
+      local qch = '"'
+      if not p0 then p0, p1 = data:find("logo='", t0, true) qch = "'" end
+      if p0 then
+        local q = data:find(qch, p1 + 1, true)
+        if q then data = data:sub(1, p1) .. logo .. data:sub(q)
+        else data = data:sub(1, p1) .. logo .. qch .. data:sub(p1 + 1) end
       else
-        data = data:gsub("<fetch", '<fetch logo="' .. logo .. '"', 1)
+        data = data:sub(1, t1) .. ' logo="' .. logo .. '"' .. data:sub(t1 + 1)
       end
     else
       data = '<fetch logo="' .. logo .. '" logocolor="11" keycolor="14" titlecolor="10" valcolor="7" osname="Cravgos 0.9.3 x86_64" show="os,kernel,uptime,shell,display,cpu,memory,network,files,palette"/>\n'

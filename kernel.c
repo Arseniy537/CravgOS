@@ -3597,8 +3597,52 @@ static void web_c_img_info(int i, int *line, int *rows, char *alt, int amax, int
     *lk = it->lk; *surf = it->surf; *w = it->w; *h = it->h;
 }
 
+static uintptr_t hi_lua_base, hi_save1_base, hi_save2_base, hi_gx_base = 0x1000000u;
+static u32 hi_lua_bytes, hi_gx_bytes;
+#define HI_GX_ARENA 1
+static void ram_arenas_calc(void) {
+    u32 mb = mem_mib();
+    hi_lua_base = 0; hi_lua_bytes = 0; hi_save1_base = 0; hi_save2_base = 0;
+    hi_gx_base = 0x1000000u; hi_gx_bytes = 0;
+    u32 reserve = (mb <= 96u) ? 8u : 4u;
+    if (mb < 40u || mb <= 16u + reserve) return;
+    u32 avail_mb = mb - 16u - reserve;
+    if (avail_mb < 16u) return;
+    u32 lua_mb = 0;
+    if (mb >= 192u && avail_mb >= 88u) lua_mb = 24u;
+    else if (mb >= 96u && avail_mb >= 64u) lua_mb = 16u;
+    else if (mb >= 56u && avail_mb >= 40u) lua_mb = 8u;
+    u32 gx_mb = avail_mb - lua_mb * 3u;
+    if (gx_mb > 96u) gx_mb = 96u;
+    u64 end_addr = (u64)0x1000000u + (u64)(lua_mb * 3u + gx_mb) * 1024u * 1024u;
+    if (*(const u32 *)fbinfo == 0x31494246u) {
+        u64 lfb_b = *(const u32 *)(fbinfo + 4);
+        u64 lfb_p = *(const u16 *)(fbinfo + 12);
+        u64 lfb_h = *(const u16 *)(fbinfo + 10);
+        u64 lfb_e = lfb_b + lfb_p * lfb_h;
+        if (lfb_b < end_addr && lfb_e > 0x1000000u) {
+            lua_mb = 0;
+            gx_mb = avail_mb > 96u ? 96u : avail_mb;
+            u64 gxe = (u64)0x1000000u + (u64)gx_mb * 1024u * 1024u;
+            if (lfb_b < gxe && lfb_e > 0x1000000u) return;
+        }
+    }
+    if (lua_mb > 0) {
+        uintptr_t p = 0x1000000u;
+        u32 slot_bytes = lua_mb * 1024u * 1024u;
+        hi_lua_base = p; hi_lua_bytes = slot_bytes - 256u * 1024u; p += slot_bytes;
+        hi_save1_base = p; p += slot_bytes;
+        hi_save2_base = p; p += slot_bytes;
+        hi_gx_base = p;
+    } else {
+        hi_gx_base = 0x1000000u;
+    }
+    hi_gx_bytes = gx_mb * 1024u * 1024u;
+}
 static int lua_run_tty(const char *cmdline);
 static u8 *lua_vm_save_ptr(int depth) {
+    if (depth == 1 && hi_save1_base) return (u8 *)hi_save1_base;
+    if (depth == 2 && hi_save2_base) return (u8 *)hi_save2_base;
     u32 mb = mem_mib();
     if ((uintptr_t)__bigbss_end > 0x900000u) return 0;
     if (depth == 1 && mb >= 14u) return (u8 *)0x9A0000;
@@ -3611,6 +3655,7 @@ static u8 *lua_vm_save_ptr(int depth) {
 #define GX_KBASE(k) (kbase ? kbase : (k))
 #define GX_MOUSE_INIT() do { if (!mouse_tried) { mouse_tried = 1; mouse_init(); } } while (0)
 #define GX_RELEASE_HOOK() (fbc_force = 1)
+#define LUA_HEAP_SIZE (2048 * 1024)
 #define LUA_HEAP_ATTR XBSS
 #define LUA_EXT
 #define LUA_WEB
@@ -4114,6 +4159,8 @@ void kmain(void) {
         vga_font_load();
         vga_blink_off();                           /* кириллица и 16 цветов фона */
     }
+    ram_arenas_calc();
+    if (hi_lua_base) lua_set_arena((u8 *)hi_lua_base, hi_lua_bytes);
     gfx_boot();                                    /* пиксельный режим, если его включил загрузчик (wmboot) */
     if (!mouse_tried) { mouse_tried = 1; mouse_init(); }
     th = &themes[3]; color = th->base;             /* тема amber по умолчанию */

@@ -200,7 +200,31 @@ int main(int argc, char **argv) {
     /* ---- встроенная конфигурация по умолчанию (без файлов в /etc/cravgwm/) ---- */
     int rci = fs_resolve("/etc/cravgwm/rc.xml"); if (rci >= 0) fs_remove(rci);
     int mni = fs_resolve("/etc/cravgwm/menu.xml"); if (mni >= 0) fs_remove(mni);
-    install_bundle("glyphe.stp"); install_bundle("kvak.stp");
+    install_bundle("glyphe.stp"); install_bundle("kvak.stp"); install_bundle("cravgconf.stp");
+    /* проверка кнопки переключения логотипа Fastfetch в cravgconf */
+    run_lua(
+        "gfx.init()\n"
+        "local UT = {} dofile('/apps/cwm-util')(UT) dofile('/apps/cwm-xml')(UT) dofile('/apps/cwm-xmlf')(UT) dofile('/apps/cwm-ui')(UT)\n"
+        "UT.sw, UT.sh, UT.wins, UT.act, UT.run = 1024, 768, {}, {ApplyTemplate=function() end}, function() end\n"
+        "local conf = dofile('/apps/cravgconf')\n"
+        "local c = conf.new(UT)\n"
+        "local sf = gfx.surface(640, 440) gfx.target(sf)\n"
+        "local function click_btn(idx)\n"
+        "  c:draw(sf, 640, 440)\n"
+        "  local h = c.hits[idx]\n"
+        "  c:mouse({t='down', btn=1, x=h[1]+2, y=h[2]+2})\n"
+        "end\n"
+        "fs.remove('/etc/cravgwm/fetch.xml')\n"
+        "click_btn(8)\n"
+        "local s1 = fs.read('/etc/cravgwm/fetch.xml') or ''\n"
+        "fs.write('/etc/cravgwm/fetch.xml', '<fetch osname=\"X\"/>')\n"
+        "click_btn(9)\n"
+        "local s2 = fs.read('/etc/cravgwm/fetch.xml') or ''\n"
+        "click_btn(7)\n"
+        "local s3 = fs.read('/etc/cravgwm/fetch.xml') or ''\n"
+        "gfx.free(sf) gfx.close()\n"
+        "print(s1:find('logo=\"279\"',1,true) ~= nil, s2:find('logo=\"mini\"',1,true) ~= nil, s3:find('logo=\"cravgos\"',1,true) ~= nil)\n");
+    CHECK(strstr(out, "true\ttrue\ttrue\n"));
     sc_reset(); shot_nn = 0; ap_checks = 0;
     sW(30);
     sK(10, 8); sW(3);                          /* Super+Return: терминал */

@@ -189,6 +189,16 @@ int main(void) {
         }
         fuzz_mode = 0;
     }
+    /* динамическая расширенная арена Lua: выделение > 4 MiB и корректный GC */
+    {
+        static u8 big_arena[8 * 1024 * 1024];
+        u8 *old_h = lua_heap; u32 *old_bm = gc_bm; u32 old_sz = lua_heap_sz; u32 old_bw = lua_bm_words;
+        lua_set_arena(big_arena, (u32)sizeof big_arena);
+        if (lua_heap_sz <= 7u * 1024u * 1024u) { printf("FAIL arena size: %u\n", lua_heap_sz); fails++; }
+        T("local t={} local s=('a'):rep(64) for i=1,60000 do t[i]=s..i end print(#t, collectgarbage('count') > 3500)", "60000\ttrue\n");
+        lua_heap = old_h; gc_bm = old_bm; lua_heap_sz = old_sz; lua_bm_words = old_bw;
+        lua_top = 0; gc_free = GC_NIL;
+    }
     if (fails) { printf("test_lua: %d FAILED\n", fails); return 1; }
     printf("test_lua: OK\n");
     return 0;
