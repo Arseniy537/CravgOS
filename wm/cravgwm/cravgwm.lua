@@ -1,5 +1,5 @@
 --lua
---needs cravgbar cravgbg cravgrun cravgterm cravgfm cravgedit cravgpaint cravgweb cravgconf cwm-doc cravgtask
+--needs cravgbar cravgbg cravgrun cravgterm cravgfm cravgedit cravgpaint cravgweb cravgconf cwm-doc cravgtask cravgplay cravginst
 -- cravgwm - floating window manager in the style of Openbox (configuration: /etc/cravgwm/*.xml)
 if CWM then return CWM end
 local W = {}

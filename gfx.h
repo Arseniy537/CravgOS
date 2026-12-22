@@ -5,16 +5,19 @@
  * Шрифт 8x16 (VGA): 256 глифов по 16 байт, старший бит байта - левый пиксель. */
 #ifndef GFX_H
 #define GFX_H
+#ifndef XBSS
+#define XBSS
+#endif
 #define GFX_MAXS 192
 #define GFX_MAXB 320
 struct gsurf { u32 *px; int w, h, used; };
 struct gblk { u32 off, size; u8 used; };
-static struct gsurf gx_s[GFX_MAXS];
-static struct gblk gx_b[GFX_MAXB];
+static struct gsurf gx_s[GFX_MAXS] XBSS;
+static struct gblk gx_b[GFX_MAXB] XBSS;
 static int gx_nb;
 static u8 *gx_mem;
 static u32 gx_memsz;
-static u8 gx_font[4096];
+static u8 gx_font[4096] XBSS;
 static int gx_font_ok;
 static int gx_ok;                                   /* пиксельный режим доступен */
 static int gx_wm;                                   /* экраном владеет программа с gfx (WM), консоль не рисуется */

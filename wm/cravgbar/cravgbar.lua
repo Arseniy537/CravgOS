@@ -28,6 +28,7 @@ function M.new(W, args)
         {tag = "launcher", a = {label = "Edit", command = "cravgedit"}},
         {tag = "launcher", a = {label = "Paint", command = "cravgpaint"}},
         {tag = "launcher", a = {label = "Web", command = "cravgweb"}},
+        {tag = "launcher", a = {label = "Play", command = "cravgplay"}},
         {tag = "launcher", a = {label = "Conf", command = "cravgconf"}},
         {tag = "launcher", a = {label = "Task", command = "cravgtask"}},
         {tag = "desktops", a = {}},

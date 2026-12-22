@@ -1,6 +1,7 @@
 /* boot_efi.c - 64-bit UEFI Bootloader for Cravgos (x86_64)
  * Компилируется через: gcc -nostdlib -m64 -O2 "-Wl,--subsystem,10" -e efi_main boot_efi.c -o bootx64.efi
  */
+#include "version.h"
 
 typedef unsigned long long UINTN;
 typedef long long INTN;
@@ -179,7 +180,7 @@ EFI_STATUS __attribute__((ms_abi)) efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_T
     out->SetAttribute(out, 0x0E); /* Желтый / Amber */
 
     out->OutputString(out, u"=================================================================\r\n");
-    out->OutputString(out, u"       CRAVGOS 0.9.3 (x86_64) - UEFI 64-BIT BOOTLOADER           \r\n");
+    out->OutputString(out, u"       CRAVGOS " CRAVGOS_WVERSION u" (x86_64) - UEFI 64-BIT BOOTLOADER           \r\n");
     out->OutputString(out, u"=================================================================\r\n\r\n");
 
     out->SetAttribute(out, 0x0F); /* Белый */

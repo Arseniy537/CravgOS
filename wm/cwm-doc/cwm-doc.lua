@@ -1,8 +1,9 @@
 --lua
 --needs cravgwm
 -- cwm-doc - reference for cravgwm config, apps, templates and telemetry (run in text console: cwm-doc)
+local V = CRAVGOS_VERSION or "0.10.0"
 local P = {[[
-CRAVGWM 0.9.3 - configuration reference (page 1/4)
+CRAVGWM ]] .. V .. [[ - configuration reference (page 1/4)
 Built-in defaults are used if /etc/cravgwm/rc.xml is missing. Templates: /etc/cravgwm/tpl/.
 Configs: rc.xml  menu.xml  cravgcomp.xml  cravgbar.xml  cravgbg.xml  cravgrun.xml
          cravgterm.xml  cravgfm.xml  cravgedit.xml  cravgpaint.xml  cravgweb.xml  fetch.xml
@@ -17,7 +18,7 @@ rc.xml:  <cravgwm>
    <buttons size="14" gap="4" close="#c33" max="#3a3" min="#ca3" text="#fff"/><menu bg= fg= sel= selfg= border= scale=/></theme>
 Hotkeys: Super+Return/T term, Super+W web, Super+C conf, Super+E fm, Super+G edit, Super+P paint, Super+D/R run, Alt+Tab, Alt+F4
 ]], [[
-CRAVGWM 0.9.3 - rc.xml bindings & templates (page 2/4)
+CRAVGWM ]] .. V .. [[ - rc.xml bindings & templates (page 2/4)
  <keyboard><keybind key="A-Tab"><action name="NextWindow"/></keybind>
    <keybind key="W-Return"><action name="Execute"><command>cravgterm</command></action></keybind></keyboard>
  keys: modifiers S- C- A- W-(super) then a letter, digit, Tab Return Escape space BackSpace Delete Home End Prior Next Left Right Up Down F1..F10
@@ -30,10 +31,11 @@ CRAVGWM 0.9.3 - rc.xml bindings & templates (page 2/4)
  menu.xml: built-in submenus: client-list-menu, client-menu, tpl-menu (lists /etc/cravgwm/tpl/*.xml and presets)
  Clipboard: Ctrl+A select all, Ctrl+C copy, Ctrl+X cut, Ctrl+V paste (shared with VirtualBox Host if enabled)
 ]], [[
-CRAVGWM 0.9.3 - programs (page 3/4)    install: stas install cravgwm
-cravgweb       GUI browser (HTTP/HTTPS/files/about:start) with non-freezing async load & inline images.
-cravgtask      Task Manager & Freeze/Spike Tracer: Overview (FPS, loop ms, 50-frame graph, Lua/GFX/RAM/RAMFS),
-               Spikes (freeze/mem log), Windows (Focus/Kill), [GC Now], [Dump AI Log], [Clear].
+CRAVGWM ]] .. V .. [[ - programs (page 3/4)    install: stas install cravgwm
+cravgweb       GUI browser (HTTP/HTTPS/files/about:start), downloads (/downloads), .stp install, SaveImg.
+cravgplay      Audio/Video Player (AC'97, SB16, PIT; PCM WAV and CVA1 clips like /home/intro.cva).
+cravginst      Arch/Void-style GUI OS Installer (/dev/ata0, CravgFS v2, /etc/fstab, /mnt, stas profiles).
+cravgtask      Task Manager & Freeze/Spike Tracer: Overview (FPS, loop ms, 50-frame graph, Lua/GFX/RAM/RAMFS).
 cravgconf      Settings Center: inspect/edit all 12 /etc/cravgwm/*.xml files, Apply live, WM templates, wallpaper, fetch.
 cravgedit      GUI text editor (.txt,.lua,.xml,.cfg,.log). Ctrl+S/O/N/A/C/X/V; saving XML configs reloads live.
 cravgpaint     16-color 128x80 BMP Paint (Pen, Ers, Line, Rect, Fill, 1x/2x/3x, Open, Save, Wall).
@@ -45,7 +47,7 @@ cravgrun       Launcher (drun, window, run modes). Tab switches mode, Enter runs
 cravgfm        File manager: Enter/double-click opens via assoc or cravgedit; E edit, N new, W wallpaper, F7 mkdir, Del rm.
                Writable paths in Lua apps: /home, /docs, /lua, /etc/cravgwm.
 ]], [[
-CRAVGWM 0.9.3 - telemetry, perf & AI debugging (page 4/4)
+CRAVGWM ]] .. V .. [[ - telemetry, perf & AI debugging (page 4/4)
 Shell CLI:     perf             Show FPS, frame breakdown, Lua heap, GFX surfaces, RAM, RAMFS & recent spikes.
                perf dump        Write /home/perf.log (<6 KiB) and emit PERF/SPIKE lines to COM1 serial (0x3F8).
                perf reset       Clear spike event ring and reset peak counters.

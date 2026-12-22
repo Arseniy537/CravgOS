@@ -1,5 +1,5 @@
 --stas-bundle
-@@ cravgconf 8190
+@@ cravgconf 8130
 --lua
 --needs cravgwm
 --members 
@@ -84,7 +84,7 @@ function M.new(W, args)
         data = data:sub(1, t1) .. ' logo="' .. logo .. '"' .. data:sub(t1 + 1)
       end
     else
-      data = '<fetch logo="' .. logo .. '" logocolor="11" keycolor="14" titlecolor="10" valcolor="7" osname="Cravgos 0.9.3 x86_64" show="os,kernel,uptime,shell,display,cpu,memory,network,files,palette"/>\n'
+      data = '<fetch logo="' .. logo .. '" logocolor="11" keycolor="14" titlecolor="10" valcolor="7" osname="Cravgos ' .. (CRAVGOS_VERSION or "0.10.0") .. ' x86_64" show="os,kernel,uptime,shell,display,cpu,memory,network,files,palette"/>\n'
     end
     if not fs.exists("/etc") then fs.mkdir("/etc") end
     if not fs.exists("/etc/cravgwm") then fs.mkdir("/etc/cravgwm") end
@@ -152,21 +152,13 @@ function M.new(W, args)
       if not it then break end
       local y = TOP_H + (r - 1) * RH
       if idx == self.sel then gfx.fill(2, y + 1, w - SB - 4, RH - 2, 0x252b3b) end
-      local exists = fs.exists("/etc/cravgwm/" .. it[1])
-      gfx.text(10, y + 5, it[1], exists and 0x66b3ff or self.dim)
-      local desc_w = math.max(40, w - SB - 266)
-      gfx.text(142, y + 5, U.fit(it[2], desc_w), self.fg)
-      local bx = w - SB - 118
-      bx = btn(bx, y + 3, 48, 20, "Edit", 0x32394e, function()
-        self.sel = idx
-        W.run("cravgedit /etc/cravgwm/" .. it[1])
-        self.msg = "editing " .. it[1]
-      end)
-      btn(bx, y + 3, 56, 20, "Apply", self.acc, function()
-        self.sel = idx
-        apply_cfg(it[1])
-      end)
-      self.hits[#self.hits + 1] = {0, y, w - SB - 122, RH, function() self.sel = idx end}
+    local exists = fs.exists("/etc/cravgwm/" .. it[1])
+    gfx.text(10, y + 5, it[1], exists and 0x66b3ff or self.dim)
+    gfx.text(142, y + 5, U.fit(it[2], math.max(40, w - SB - 266)), self.fg)
+    local bx = w - SB - 118
+    bx = btn(bx, y + 3, 48, 20, "Edit", 0x32394e, function() self.sel = idx W.run("cravgedit /etc/cravgwm/" .. it[1]) self.msg = "editing " .. it[1] end)
+    btn(bx, y + 3, 56, 20, "Apply", self.acc, function() self.sel = idx apply_cfg(it[1]) end)
+    self.hits[#self.hits + 1] = {0, y, w - SB - 122, RH, function() self.sel = idx end}
     end
 
     local eh = h - TOP_H - BH

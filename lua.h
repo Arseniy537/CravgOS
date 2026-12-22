@@ -13,6 +13,7 @@
  */
 #ifndef LUA_H
 #define LUA_H
+#include "version.h"
 #ifndef LUA_HEAP_SIZE
 #define LUA_HEAP_SIZE (2560 * 1024)
 #endif
@@ -1236,7 +1237,7 @@ enum { C_PRINT = 1, C_TOSTRING, C_TONUMBER, C_TYPE, C_PAIRS, C_IPAIRS, C_NEXT, C
        C_S_LEN, C_S_SUB, C_S_UPPER, C_S_LOWER, C_S_REP, C_S_BYTE, C_S_CHAR, C_S_FIND, C_S_FORMAT, C_S_REVERSE,
        C_T_INSERT, C_T_REMOVE, C_T_CONCAT, C_T_SORT, C_T_UNPACK,
        C_M_FLOOR, C_M_ABS, C_M_MAX, C_M_MIN, C_M_RANDOM, C_M_RSEED, C_M_SQRT,
-       C_O_TIME, C_O_DATE, C_O_MS, C_O_SLEEP, C_O_RUNTTY, C_O_GETCLIP, C_O_SETCLIP,
+       C_O_TIME, C_O_DATE, C_O_MS, C_O_SLEEP, C_O_RUNTTY, C_O_GETCLIP, C_O_SETCLIP, C_O_VER,
        C_TM_CLEAR, C_TM_AT, C_TM_COLOR, C_TM_WRITE, C_TM_PUT, C_TM_FILL, C_TM_KEY, C_TM_GETKEY, C_TM_READLINE, C_TM_CURSOR, C_TM_SIZE,
        C_FS_LIST, C_FS_READ, C_FS_WRITE, C_FS_APPEND, C_FS_REMOVE, C_FS_EXISTS, C_FS_ISDIR, C_FS_MKDIR, C_EDIT };
 static const struct lreg { const char *lib, *name; u8 id; } lua_reg[] = {
@@ -1249,7 +1250,7 @@ static const struct lreg { const char *lib, *name; u8 id; } lua_reg[] = {
     {"math","floor",C_M_FLOOR},{"math","ceil",C_M_FLOOR},{"math","abs",C_M_ABS},{"math","max",C_M_MAX},{"math","min",C_M_MIN},
     {"math","random",C_M_RANDOM},{"math","randomseed",C_M_RSEED},{"math","sqrt",C_M_SQRT},
     {"os","time",C_O_TIME},{"os","date",C_O_DATE},{"os","ms",C_O_MS},{"os","sleep",C_O_SLEEP},
-    {"os","run_tty",C_O_RUNTTY},{"os","getclip",C_O_GETCLIP},{"os","setclip",C_O_SETCLIP},
+    {"os","run_tty",C_O_RUNTTY},{"os","getclip",C_O_GETCLIP},{"os","setclip",C_O_SETCLIP},{"os","version",C_O_VER},
     {"term","clear",C_TM_CLEAR},{"term","at",C_TM_AT},{"term","color",C_TM_COLOR},{"term","write",C_TM_WRITE},{"term","put",C_TM_PUT},
     {"term","fill",C_TM_FILL},{"term","key",C_TM_KEY},{"term","getkey",C_TM_GETKEY},{"term","readline",C_TM_READLINE},
     {"term","cursor",C_TM_CURSOR},{"term","size",C_TM_SIZE},
@@ -1258,7 +1259,7 @@ static const struct lreg { const char *lib, *name; u8 id; } lua_reg[] = {
 };
 #define LUA_NREG ((int)(sizeof lua_reg / sizeof lua_reg[0]))
 #define C_EXT 128
-static struct { const char *name; u8 id; } lua_xreg[128];
+static struct { const char *name; u8 id; } lua_xreg[128] LUA_HEAP_ATTR;
 static int lua_nx;
 #ifdef LUA_EXT
 static int lua_ext(int id, struct lval *a, int n);          /* функции расширения (gfx.h): id >= C_EXT */
@@ -1694,6 +1695,7 @@ static int lcfn(int id, struct lval *a, int n) {
     }
     case C_O_MS: return ret1(lint_v((lint)now_ms()));
     case C_O_SLEEP: { lint ms = arg_io(a, n, 0, 0); if (L.err) return 0; if (ms > 10000) ms = 10000; if (ms > 0) delay_ms((u32)ms); L.since_key += 30000; return 0; }
+    case C_O_VER: return ret1(lcstr_v(CRAVGOS_VERSION));
     case C_O_RUNTTY: {
         const char *cmd; u32 cl;
         if (!arg_s(a, n, 0, &cmd, &cl)) return 0;
@@ -1831,6 +1833,7 @@ static void lua_init(void) {
     lua_ext_init();
 #endif
     lsetfield(L.globals, "_G", ltab_v(L.globals));
+    lsetfield(L.globals, "CRAVGOS_VERSION", lcstr_v(CRAVGOS_VERSION));
     lsetfield(L.globals, "_VERSION", lcstr_v("Lua (Cravgos, integer subset)"));
 }
 static int lua_running;

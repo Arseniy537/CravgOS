@@ -224,11 +224,20 @@ int main(void) {
     {
         fs_init();
         sh("stas repo offline");
-        sh("stas update"); CHECK(HAS("Index updated: 29 packages"));
+        sh("stas update"); CHECK(HAS("Index updated: 31 packages"));
         sh("stas install cravgtask"); CHECK(HAS("Installed cravgtask") && HAS("sha256 ok"));
         CHECK(stas_node("cravgtask") >= 0 && stas_node("ctk-ui") >= 0);
+        sh("stas install cravgplay"); CHECK(HAS("Installed cravgplay") && HAS("sha256 ok"));
+        CHECK(stas_node("cravgplay") >= 0);
+        sh("stas install cravginst"); CHECK(HAS("Installed cravginst") && HAS("sha256 ok"));
+        CHECK(stas_node("cravginst") >= 0);
         sh("stas install kvak"); CHECK(HAS("Installed kvak") && HAS("Installed glyphe") && HAS("sha256 ok"));
         CHECK(stas_node("kvak") >= 0 && stas_node("glyphe") >= 0 && stas_node("gly-be") >= 0);
+        /* прямая установка бинарного .stp (stas_install_raw, аналог браузера) */
+        const char *raw_b = "--stas-bundle\n@@ rawpkg 23\n--lua\nprint('raw-ok')\n\n@@ rawdep 17\n--lua\nreturn 123\n";
+        int rf = stas_install_raw("rawpkg", raw_b, (int)strlen(raw_b));
+        CHECK(rf == 2 && stas_node("rawpkg") >= 0 && stas_node("rawdep") >= 0);
+        lua_nruns = 0; reset(); CHECK(stas_try_app("rawpkg") && lua_nruns == 1 && !strcmp(lua_last_name, "rawpkg"));
     }
 
     /* RAMFS: 64 узла - установка при переполнении сообщает об ошибке, а не падает */

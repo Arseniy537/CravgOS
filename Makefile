@@ -1,5 +1,5 @@
 # Сборка Cravgos x86_64: нужны gcc, binutils и python
-CFLAGS = -I. -m64 -mgeneral-regs-only -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-stack-arg-probe -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-exceptions -fno-tree-loop-distribute-patterns -fno-optimize-sibling-calls -O2 -Wall -Wextra
+CFLAGS = -I. -m64 -mgeneral-regs-only -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-stack-arg-probe -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-exceptions -fno-tree-loop-distribute-patterns -fno-optimize-sibling-calls -Os -Wall -Wextra
 
 ifeq ($(OS),Windows_NT)
     PYTHON ?= python
@@ -13,12 +13,12 @@ endif
 
 all: bootx64.efi cravgos.iso cravgos.bin
 
-bootx64.efi: boot_efi.c
+bootx64.efi: boot_efi.c version.h
 	gcc -nostdlib -m64 -O2 "-Wl,--subsystem,10" -e efi_main $< -o $@
 
 boot_iso.o: boot_iso.s cyrfont.inc
 	as $< -o $@
-kernel.o: kernel.c lua.h luagfx.h gfx.h fbcon.h stas.h stas_lua_pkgs.h fs.h net.h http.h html.h crypto.h tls.h image.h cyrfont.h
+kernel.o: kernel.c version.h audio.h storage.h lua.h luagfx.h gfx.h fbcon.h stas.h stas_lua_pkgs.h fs.h net.h http.h html.h crypto.h tls.h image.h cyrfont.h
 	gcc $(CFLAGS) -c $< -o $@
 # Lua-пакеты из stas-repo/ встраиваются в ядро для офлайн-режима (stas repo offline)
 stas_lua_pkgs.h: tools/stas_embed.py $(wildcard stas-repo/*.stp)

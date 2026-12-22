@@ -177,7 +177,7 @@ static int ii_run(const u8 *d, int len, int pos, int cend, void (*sink)(u8)) {
 
 /* ================= PNG ================= */
 static int pn_w, pn_h, pn_depth, pn_ct, pn_inter, pn_chan, pn_bpp, pn_plen;
-static u8 pn_pal[256][3];
+static u8 pn_pal[256][3] XBSS;
 static u8 pn_row[2][65536 + 8] XBSS, pn_raw[65536 + 8] XBSS;
 static int pn_pass, pn_y, pn_pw, pn_ph, pn_rb, pn_rp, pn_cur, pn_x0, pn_dx, pn_y0, pn_dy, pn_done;
 static const u8 pn_ax0[7] = {0,4,0,2,0,1,0}, pn_ay0[7] = {0,0,4,0,2,0,1}, pn_adx[7] = {8,8,4,4,2,2,1}, pn_ady[7] = {8,8,8,4,4,2,2};
@@ -284,8 +284,8 @@ static int png_decode(const u8 *d, int len) {
 
 /* ================= JPEG (baseline полностью, progressive - только по DC) ================= */
 struct ij_huff { u8 count[17]; u8 sym[256]; };
-static struct ij_huff ij_dcT[4], ij_acT[4];
-static u16 ij_q[4][64];
+static struct ij_huff ij_dcT[4] XBSS, ij_acT[4] XBSS;
+static u16 ij_q[4][64] XBSS;
 static const u8 ij_zz[64] = {0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,12,19,26,33,40,48,41,34,27,20,13,6,7,14,21,28,
                              35,42,49,56,57,50,43,36,29,22,15,23,30,37,44,51,58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63};
 
@@ -298,7 +298,7 @@ static u32 ij_cur; static int ij_cnt, ij_mark, ij_eof;
 static int ij_w, ij_h, ij_nc, ij_prog, ij_dri, ij_hmax, ij_vmax, ij_mx, ij_my, ij_sofd;
 static struct { int id, h, v, tq, td, ta, pred, stride, cbw, cbh; } ij_c[3];
 static short ij_dcs[3][131072] XBSS;
-static u8 ij_pl[3][16 * 16];
+static u8 ij_pl[3][16 * 16] XBSS;
 static int ij_eobrun;
 
 static int ij_bit(void) {

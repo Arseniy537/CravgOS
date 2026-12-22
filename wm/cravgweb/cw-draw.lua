@@ -82,10 +82,16 @@ return function(W, c, UI, N, vrows)
     c.bhits[#c.bhits + 1] = {gx, gw, function() N.go(c.inp.t) end}
     local rx = gx
     if c.loading then
-      local sw = 42 rx = gx - sw - 4
+      local sw = 42 rx = rx - sw - 4
       gfx.fill(rx, 4, sw, 20, 0x993333)
       gfx.text(rx + 5, 6, "Stop", 0xffffff)
       c.bhits[#c.bhits + 1] = {rx, sw, function() N.stop() end}
+    end
+    if #(c.imgs or {}) > 0 and type(web) == "table" and web.dl_save_img then
+      local sw = 62 rx = rx - sw - 4
+      gfx.fill(rx, 4, sw, 20, 0x2e5849)
+      gfx.text(rx + 4, 6, "SaveImg", 0xffffff)
+      c.bhits[#c.bhits + 1] = {rx, sw, function() N.dl_act("saveimg/1") end}
     end
     local ux, uw = bx, math.max(40, rx - bx - 4)
     c.uhit = {ux, uw}

@@ -19,7 +19,7 @@ function M.new(W, args)
     end
   else
     local seen = {}
-    for _, e in ipairs({{"Terminal", "cravgterm"}, {"Web", "cravgweb"}, {"Files", "cravgfm"}, {"Editor", "cravgedit"}, {"Paint", "cravgpaint"}, {"TaskMgr", "cravgtask"}, {"Settings", "cravgconf"}}) do
+    for _, e in ipairs({{"Terminal", "cravgterm"}, {"Web", "cravgweb"}, {"Play", "cravgplay"}, {"Installer", "cravginst"}, {"Files", "cravgfm"}, {"Editor", "cravgedit"}, {"Paint", "cravgpaint"}, {"TaskMgr", "cravgtask"}, {"Settings", "cravgconf"}}) do
       if fs.exists("/apps/" .. e[2]) then c.ent[#c.ent + 1] = {name = e[1], cmd = e[2]} seen[e[2]] = true end
     end
     for _, f in ipairs(fs.list("/apps") or {}) do

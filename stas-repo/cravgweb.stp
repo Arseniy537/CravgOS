@@ -136,7 +136,7 @@ function M.new(W, args)
 end
 return M
 
-@@ cw-draw 6585
+@@ cw-draw 6871
 --lua
 -- cw-draw - viewport, toolbar, theme config, colors, hit-testing, and image rendering for cravgweb
 return function(W, c, UI, N, vrows)
@@ -221,10 +221,16 @@ return function(W, c, UI, N, vrows)
     c.bhits[#c.bhits + 1] = {gx, gw, function() N.go(c.inp.t) end}
     local rx = gx
     if c.loading then
-      local sw = 42 rx = gx - sw - 4
+      local sw = 42 rx = rx - sw - 4
       gfx.fill(rx, 4, sw, 20, 0x993333)
       gfx.text(rx + 5, 6, "Stop", 0xffffff)
       c.bhits[#c.bhits + 1] = {rx, sw, function() N.stop() end}
+    end
+    if #(c.imgs or {}) > 0 and type(web) == "table" and web.dl_save_img then
+      local sw = 62 rx = rx - sw - 4
+      gfx.fill(rx, 4, sw, 20, 0x2e5849)
+      gfx.text(rx + 4, 6, "SaveImg", 0xffffff)
+      c.bhits[#c.bhits + 1] = {rx, sw, function() N.dl_act("saveimg/1") end}
     end
     local ux, uw = bx, math.max(40, rx - bx - 4)
     c.uhit = {ux, uw}
@@ -291,7 +297,7 @@ return function(W, c, UI, N, vrows)
   return D
 end
 
-@@ cw-nav 6084
+@@ cw-nav 7383
 --lua
 -- cw-nav - navigation, async stepped page loader, and link helpers for cravgweb
 return function(W, c, UI, vrows, stitle)
@@ -406,9 +412,39 @@ return function(W, c, UI, vrows, stitle)
     end
   end
 
+  function N.dl_act(act)
+    if type(web) ~= "table" then c.msg = "no web API" return end
+    if act == "save" and web.dl_save then
+      local ok, res = web.dl_save()
+      c.msg = ok and ("Saved: " .. res) or ("Save err: " .. tostring(res))
+    elseif act == "install" and web.dl_install then
+      local ok, msg = web.dl_install()
+      c.msg = tostring(msg or (ok and "Installed" or "Install error"))
+    elseif act == "paint" and web.dl_save then
+      local ok, res = web.dl_save()
+      c.msg = ok and ("Paint: " .. res) or tostring(res)
+      if ok then W.run("cravgpaint " .. res) end
+    elseif act == "wall" and web.dl_save then
+      local ok, res = web.dl_save()
+      c.msg = ok and ("Wallpaper: " .. res) or tostring(res)
+      if ok then W.run("cravgbg " .. res) end
+    elseif act == "play" and web.dl_play then
+      local ok, msg = web.dl_play()
+      c.msg = tostring(msg or "play")
+      if ok then W.run("cravgplay buf") end
+    elseif act:sub(1, 7) == "saveimg" and web.dl_save_img then
+      local idx = tonumber(act:sub(9)) or 1
+      local ok, res = web.dl_save_img(idx)
+      c.msg = ok and ("Image saved: " .. res) or tostring(res)
+    end
+    stitle()
+    if c.win then c.win.cdirty = true end
+  end
+
   function N.go(url, nohist, restore_top)
     url = U.trim(url or "")
     if url == "" then url = c.home end
+    if url:sub(1, 5) == "dl://" then N.dl_act(url:sub(6)) return end
     if not url:find("://", 1, true) and url:sub(1, 6) ~= "about:" then
       url = (url:sub(1, 1) == "/" and "file://" or "http://") .. url
     end

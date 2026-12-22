@@ -23,7 +23,10 @@
 enum { G_INIT = C_EXT, G_CLOSE, G_SIZE, G_SIZEOF, G_MEM, G_SURF, G_FREE, G_TARGET, G_CLIP, G_FILL, G_RAW, G_PX, G_TEXT, G_TEXTW,
        G_BLIT, G_SCALE, G_GRAD, G_ROUND, G_SHADOW, G_BMP, G_FLIP, G_POLL, G_MOUSE, G_SETMOUSE, G_MODS, G_SHOT, G_SUSPEND, O_EXEC,
        O_PERF, O_PERF_FRAME, O_PERF_EV, O_PERF_MARK, O_PERF_DUMP, O_PERF_CLR,
-       W_OPEN, W_LINE, W_LINK, W_START, W_STEP, W_STOP, W_IMAGES };
+       W_OPEN, W_LINE, W_LINK, W_START, W_STEP, W_STOP, W_IMAGES,
+       W_DL_INFO, W_DL_SAVE, W_DL_INSTALL, W_DL_SAVE_IMG, W_DL_PLAY,
+       A_INFO, A_TONE, A_PLAY, A_DEMO, A_STOP, A_PAUSE, A_VOL, A_SEEK, A_STEP, A_CVA_INFO, A_CVA_FRAME,
+       S_DISKS, S_MOUNTS, S_MKFS, S_MOUNT, S_UMOUNT, S_INST_PKG, S_SET_CONF, S_REBOOT };
 
 /* среда: ядро (или тест) определяет эти функции до подключения файла */
 #ifndef PERF_SERIAL_PUTS
@@ -479,6 +482,196 @@ static int lua_ext(int id, struct lval *a, int n) {
         }
         return ret1(ltab_v(t));
     }
+#ifdef LUA_WEB_DL
+    if (id == W_DL_INFO) {
+        struct ltab *t = lnewtab();
+        char url[256], name[32], ctype[48], kind[16]; int sz = 0, himg = 0;
+        url[0] = name[0] = ctype[0] = kind[0] = 0;
+        int ok = web_c_dl_info(url, (int)sizeof url, name, (int)sizeof name, ctype, (int)sizeof ctype, &sz, kind, (int)sizeof kind, &himg);
+        lsetfield(t, "ok", lbool_v(ok));
+        lsetfield(t, "url", lcstr_v(url));
+        lsetfield(t, "name", lcstr_v(name));
+        lsetfield(t, "ctype", lcstr_v(ctype));
+        lsetfield(t, "size", lint_v(sz));
+        lsetfield(t, "kind", lcstr_v(kind));
+        lsetfield(t, "has_img", lbool_v(himg));
+        return ret1(ltab_v(t));
+    }
+    if (id == W_DL_SAVE) {
+        const char *p = ""; u32 pl = 0;
+        if (n > 0 && a[0].t != LT_NIL && !arg_s(a, n, 0, &p, &pl)) return 0;
+        char outp[80], err[96]; outp[0] = err[0] = 0;
+        int ok = web_c_dl_save(p, outp, (int)sizeof outp, err, (int)sizeof err);
+        L.rv[0] = lbool_v(ok); L.rv[1] = lcstr_v(ok ? outp : err); return 2;
+    }
+    if (id == W_DL_INSTALL) {
+        const char *p = ""; u32 pl = 0;
+        if (n > 0 && a[0].t != LT_NIL && !arg_s(a, n, 0, &p, &pl)) return 0;
+        char pkg[32], msg[128]; pkg[0] = msg[0] = 0;
+        int ok = web_c_dl_install(p, pkg, (int)sizeof pkg, msg, (int)sizeof msg);
+        L.rv[0] = lbool_v(ok); L.rv[1] = lcstr_v(msg); L.rv[2] = lcstr_v(pkg); return 3;
+    }
+    if (id == W_DL_SAVE_IMG) {
+        if (!arg_i(a, n, 0, &x)) return 0;
+        const char *p = ""; u32 pl = 0;
+        if (n > 1 && a[1].t != LT_NIL && !arg_s(a, n, 1, &p, &pl)) return 0;
+        char outp[80], err[96]; outp[0] = err[0] = 0;
+        int ok = web_c_dl_save_img((int)x - 1, p, outp, (int)sizeof outp, err, (int)sizeof err);
+        L.rv[0] = lbool_v(ok); L.rv[1] = lcstr_v(ok ? outp : err); return 2;
+    }
+    if (id == W_DL_PLAY) {
+        char msg[96]; msg[0] = 0;
+        int ok = web_c_dl_play(msg, (int)sizeof msg);
+        L.rv[0] = lbool_v(ok); L.rv[1] = lcstr_v(msg); return 2;
+    }
+#endif
+#endif
+#ifdef LUA_AUDIO
+    if (id == A_INFO) {
+        struct ltab *t = lnewtab();
+        lsetfield(t, "driver", lcstr_v(audio_driver_id()));
+        lsetfield(t, "name", lcstr_v(audio_driver_name()));
+        lsetfield(t, "rate", lint_v((lint)AUD_RATE));
+        lsetfield(t, "vol", lint_v((lint)aud_vol));
+        lsetfield(t, "muted", lbool_v(aud_muted));
+        lsetfield(t, "playing", lbool_v(aud_playing));
+        lsetfield(t, "paused", lbool_v(aud_paused));
+        lsetfield(t, "pos", lint_v((lint)audio_pos_ms()));
+        lsetfield(t, "dur", lint_v((lint)aud_wav_dur_ms));
+        lsetfield(t, "mode", lint_v((lint)aud_mode));
+        lsetfield(t, "media", lcstr_v(media_name));
+        return ret1(ltab_v(t));
+    }
+    if (id == A_TONE) {
+        if (!arg_i(a, n, 0, &x)) return 0;
+        y = arg_io(a, n, 1, 180); if (L.err) return 0;
+        audio_tone_nb((u32)(x > 0 ? x : 0), (u32)(y > 0 ? y : 0));
+        return ret1(lbool_v(1));
+    }
+    if (id == A_PLAY) {
+        const char *p; u32 pl; if (!arg_s(a, n, 0, &p, &pl)) return 0;
+        int lp = n > 1 ? ltruthy(a[1]) : 0;
+        const u8 *d = 0; u32 dl = 0;
+        if (p[0] == 'b' && p[1] == 'u' && p[2] == 'f' && p[3] == 0) {
+            d = media_buf; dl = media_len; p = media_name[0] ? media_name : "stream";
+        } else {
+            int fi = fs_resolve(p);
+            if (fi < 0 || fsn[fi].dir) { L.rv[0] = lbool_v(0); L.rv[1] = lcstr_v("cannot open file"); return 2; }
+            d = fsdata[fi]; dl = fsn[fi].size;
+        }
+        struct cva_info ci;
+        if (cva_inspect(d, dl, &ci) == 0) {
+            cva_start_audio(d, &ci, lp);
+            aud_scpy(media_name, sizeof media_name, p);
+            L.rv[0] = lbool_v(1); L.rv[1] = lcstr_v("cva"); return 2;
+        }
+        if (audio_play_wav_buf(d, dl, p, lp) == 0) {
+            L.rv[0] = lbool_v(1); L.rv[1] = lcstr_v("wav"); return 2;
+        }
+        L.rv[0] = lbool_v(0); L.rv[1] = lcstr_v("unsupported format (need PCM WAV or CVA1)"); return 2;
+    }
+    if (id == A_DEMO) {
+        const char *k = "wav"; u32 kl = 3;
+        if (n > 0 && a[0].t != LT_NIL && !arg_s(a, n, 0, &k, &kl)) return 0;
+        int lp = n > 1 ? ltruthy(a[1]) : 0;
+        if (k[0] == 'c' || k[0] == 'v') {
+            int sz = cva_build_sample(media_buf, (int)media_cap);
+            if (sz <= 0) { L.rv[0] = lbool_v(0); L.rv[1] = lcstr_v("demo build failed"); return 2; }
+            media_len = (u32)sz;
+            struct cva_info ci;
+            if (cva_inspect(media_buf, media_len, &ci) == 0) {
+                cva_start_audio(media_buf, &ci, lp);
+                aud_scpy(media_name, sizeof media_name, "CravgOS Demo Video");
+                L.rv[0] = lbool_v(1); L.rv[1] = lcstr_v("cva"); return 2;
+            }
+        }
+        audio_demo(lp);
+        L.rv[0] = lbool_v(1); L.rv[1] = lcstr_v("wav"); return 2;
+    }
+    if (id == A_STOP) { audio_stop(); return ret1(lbool_v(1)); }
+    if (id == A_PAUSE) { aud_paused = n > 0 ? ltruthy(a[0]) : !aud_paused; if (aud_paused) audio_hw_stop(); else audio_pump(); return ret1(lbool_v(aud_paused)); }
+    if (id == A_VOL) { if (n > 0 && a[0].t != LT_NIL) { if (!arg_i(a, n, 0, &x)) return 0; audio_set_volume((int)x); } return ret1(lint_v(aud_vol)); }
+    if (id == A_SEEK) { if (!arg_i(a, n, 0, &x)) return 0; audio_seek_ms(x < 0 ? 0u : (u32)x); return ret1(lbool_v(1)); }
+    if (id == A_STEP) { audio_pump(); return ret1(lbool_v(aud_playing && !aud_paused)); }
+    if (id == A_CVA_INFO) {
+        struct cva_info ci;
+        if (cva_inspect(media_buf, media_len, &ci) != 0) return ret1(LNIL);
+        struct ltab *t = lnewtab();
+        lsetfield(t, "w", lint_v(ci.w)); lsetfield(t, "h", lint_v(ci.h));
+        lsetfield(t, "fps", lint_v(ci.fps)); lsetfield(t, "nframes", lint_v(ci.nframes));
+        lsetfield(t, "rate", lint_v(ci.aud_rate)); lsetfield(t, "pcm_len", lint_v(ci.pcm_len));
+        lsetfield(t, "name", lcstr_v(media_name));
+        return ret1(ltab_v(t));
+    }
+    if (id == A_CVA_FRAME) {
+        if (!arg_i(a, n, 0, &x) || !arg_i(a, n, 1, &y)) return 0;
+        if (x < 1 || x >= GFX_MAXS || !gx_s[x].used) return ret1(lbool_v(0));
+        struct cva_info ci;
+        if (cva_inspect(media_buf, media_len, &ci) != 0) return ret1(lbool_v(0));
+        if (gx_s[x].w < ci.w || gx_s[x].h < ci.h) return ret1(lbool_v(0));
+        int ok = cva_decode_frame(media_buf, media_len, &ci, (int)y, gx_s[x].px, gx_s[x].w * gx_s[x].h) == 0;
+        return ret1(lbool_v(ok));
+    }
+#endif
+#ifdef LUA_STORAGE
+    if (id == S_DISKS) {
+        struct ltab *t = lnewtab();
+        lsetfield(t, "ata", lbool_v(ata_present));
+        lsetfield(t, "sectors", lint_v((lint)ata_sectors_total));
+        lsetfield(t, "size_mib", lint_v((lint)(ata_sectors_total / 2048u)));
+        lsetfield(t, "formatted", lbool_v(ata_formatted));
+        lsetfield(t, "mounted", lbool_v(ata_mounted));
+        lsetfield(t, "fstab", lbool_v(fs_resolve("/etc/fstab") >= 0));
+        lsetfield(t, "ram_mib", lint_v((lint)PERF_RAM_TOTAL_MIB()));
+        return ret1(ltab_v(t));
+    }
+    if (id == S_MOUNTS) {
+        struct ltab *t = lnewtab(); int idx = 0;
+        for (int i = 0; i < MAX_MOUNTS; i++) if (mounts[i].active) {
+            struct ltab *m = lnewtab();
+            lsetfield(m, "dev", lcstr_v(mounts[i].dev));
+            lsetfield(m, "target", lcstr_v(mounts[i].target));
+            lsetfield(m, "fstype", lcstr_v(mounts[i].fstype));
+            lsetfield(m, "opts", lcstr_v(mounts[i].opts));
+            lrawset(t, lint_v(++idx), ltab_v(m));
+        }
+        return ret1(ltab_v(t));
+    }
+    if (id == S_MKFS) {
+        const char *d = "/dev/ata0"; u32 dl = 9;
+        if (n > 0 && a[0].t != LT_NIL && !arg_s(a, n, 0, &d, &dl)) return 0;
+        if (!stor_eq(d, "/dev/ata0") && !stor_eq(d, "/dev/ata0p1")) return ret1(lbool_v(0));
+        return ret1(lbool_v(mkfs_ata() == 0));
+    }
+    if (id == S_MOUNT) {
+        if (n == 0) {
+            if (fs_resolve("/etc/fstab") < 0) fstab_write_default(ata_present || ata_formatted);
+            return ret1(lbool_v(mount_from_fstab() >= 0));
+        }
+        const char *d, *tg = "/mnt"; u32 dl, tl;
+        if (!arg_s(a, n, 0, &d, &dl)) return 0;
+        if (n > 1 && a[1].t != LT_NIL && !arg_s(a, n, 1, &tg, &tl)) return 0;
+        return ret1(lbool_v(mount_dev(d, tg) == 0));
+    }
+    if (id == S_UMOUNT) {
+        const char *tg; u32 tl; if (!arg_s(a, n, 0, &tg, &tl)) return 0;
+        return ret1(lbool_v(umount_path(tg) == 0));
+    }
+    if (id == S_INST_PKG) {
+        const char *nm; u32 nl; if (!arg_s(a, n, 0, &nm, &nl)) return 0;
+        int ok = stor_install_pkg(nm);
+        return ret1(lbool_v(ok));
+    }
+    if (id == S_SET_CONF) {
+        const char *u, *hs, *bm; u32 ul, hl, bl;
+        if (!arg_s(a, n, 0, &u, &ul) || !arg_s(a, n, 1, &hs, &hl) || !arg_i(a, n, 2, &x) || !arg_i(a, n, 3, &y) || !arg_s(a, n, 4, &bm, &bl)) return 0;
+        int ok = stor_apply_install(u, hs, (int)x, (int)y, bm);
+        return ret1(lbool_v(ok == 0));
+    }
+    if (id == S_REBOOT) {
+        stor_reboot();
+        return ret1(lbool_v(0));
+    }
 #endif
     if (id == G_INIT) {
         if (!gx_ok) { L.rv[0] = LNIL; L.rv[1] = lcstr_v("no pixel mode (boot with wmboot)"); return 2; }
@@ -572,6 +765,9 @@ static int lua_ext(int id, struct lval *a, int n) {
         u32 ft0 = now_ms();
         if (n >= 4) { if (!arg_i(a, n, 0, &x) || !arg_i(a, n, 1, &y) || !arg_i(a, n, 2, &w) || !arg_i(a, n, 3, &h)) return 0; gx_flip((int)x, (int)y, (int)(x + w), (int)(y + h)); }
         else gx_flip_dirty();
+#ifdef LUA_AUDIO
+        audio_pump();
+#endif
         u32 fdt = now_ms() - ft0;
         pf_flip_ms = fdt;
         if (!pf_wm_fps) perf_fps_tick();
@@ -616,6 +812,19 @@ static void lua_ext_init(void) {
 #ifdef LUA_WEB
         {"web","open",W_OPEN},{"web","line",W_LINE},{"web","link",W_LINK},
         {"web","start",W_START},{"web","step",W_STEP},{"web","stop",W_STOP},{"web","images",W_IMAGES},
+#ifdef LUA_WEB_DL
+        {"web","dl_info",W_DL_INFO},{"web","dl_save",W_DL_SAVE},{"web","dl_install",W_DL_INSTALL},
+        {"web","dl_save_img",W_DL_SAVE_IMG},{"web","dl_play",W_DL_PLAY},
+#endif
+#endif
+#ifdef LUA_AUDIO
+        {"audio","info",A_INFO},{"audio","tone",A_TONE},{"audio","play",A_PLAY},{"audio","demo",A_DEMO},
+        {"audio","stop",A_STOP},{"audio","pause",A_PAUSE},{"audio","volume",A_VOL},{"audio","seek",A_SEEK},
+        {"audio","step",A_STEP},{"audio","cva_info",A_CVA_INFO},{"audio","cva_frame",A_CVA_FRAME},
+#endif
+#ifdef LUA_STORAGE
+        {"os","disks",S_DISKS},{"os","mounts",S_MOUNTS},{"os","mkfs",S_MKFS},{"os","mount",S_MOUNT},
+        {"os","umount",S_UMOUNT},{"os","install_pkg",S_INST_PKG},{"os","apply_install",S_SET_CONF},{"os","reboot",S_REBOOT},
 #endif
     };
     for (unsigned i = 0; i < sizeof xr / sizeof xr[0]; i++) lua_regfn(xr[i].lib, xr[i].name, xr[i].id);

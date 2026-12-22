@@ -8,7 +8,7 @@ os.chdir(root)
 # пакеты WM собираются перед тестами (test_wm ставит их из stas-repo/)
 subprocess.run([sys.executable, 'tools/stas_bundle.py'], check=True, stdout=subprocess.DEVNULL)
 subprocess.run([sys.executable, 'tests/gen_testfont.py'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-tests = ['test_fs', 'test_net', 'test_html', 'test_http', 'test_crypto', 'test_stas', 'test_lua', 'test_lua_apps', 'test_gfx', 'test_wm']
+tests = ['test_fs', 'test_net', 'test_html', 'test_http', 'test_crypto', 'test_stas', 'test_lua', 'test_lua_apps', 'test_gfx', 'test_wm', 'test_v010']
 failed = 0
 for t in tests:
     print(f"=== Running {t} ===")

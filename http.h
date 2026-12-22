@@ -1,6 +1,7 @@
 /* http.h - HTTP/1.0 клиент поверх TCP из net.h: URL, редиректы, chunked. Чистый C. */
 #ifndef HTTP_H
 #define HTTP_H
+#include "version.h"
 #define HE_URL     -1
 #define HE_HTTPS   -2
 #define HE_DNS     -3
@@ -292,7 +293,7 @@ static int http_build_req(char *req, int max, const char *host, int port, int ht
         ps[pi] = 0;
         h_apnd(req, &n, max, ps);
     }
-    h_apnd(req, &n, max, "\r\nUser-Agent: Mozilla/5.0 (compatible; Cravgos/0.9.3; x86_64)\r\nAccept: ");
+    h_apnd(req, &n, max, "\r\nUser-Agent: " CRAVGOS_USER_AGENT "\r\nAccept: ");
     h_apnd(req, &n, max, http_accept);
     h_apnd(req, &n, max, "\r\nConnection: close\r\n\r\n");
     return n;

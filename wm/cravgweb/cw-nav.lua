@@ -112,9 +112,39 @@ return function(W, c, UI, vrows, stitle)
     end
   end
 
+  function N.dl_act(act)
+    if type(web) ~= "table" then c.msg = "no web API" return end
+    if act == "save" and web.dl_save then
+      local ok, res = web.dl_save()
+      c.msg = ok and ("Saved: " .. res) or ("Save err: " .. tostring(res))
+    elseif act == "install" and web.dl_install then
+      local ok, msg = web.dl_install()
+      c.msg = tostring(msg or (ok and "Installed" or "Install error"))
+    elseif act == "paint" and web.dl_save then
+      local ok, res = web.dl_save()
+      c.msg = ok and ("Paint: " .. res) or tostring(res)
+      if ok then W.run("cravgpaint " .. res) end
+    elseif act == "wall" and web.dl_save then
+      local ok, res = web.dl_save()
+      c.msg = ok and ("Wallpaper: " .. res) or tostring(res)
+      if ok then W.run("cravgbg " .. res) end
+    elseif act == "play" and web.dl_play then
+      local ok, msg = web.dl_play()
+      c.msg = tostring(msg or "play")
+      if ok then W.run("cravgplay buf") end
+    elseif act:sub(1, 7) == "saveimg" and web.dl_save_img then
+      local idx = tonumber(act:sub(9)) or 1
+      local ok, res = web.dl_save_img(idx)
+      c.msg = ok and ("Image saved: " .. res) or tostring(res)
+    end
+    stitle()
+    if c.win then c.win.cdirty = true end
+  end
+
   function N.go(url, nohist, restore_top)
     url = U.trim(url or "")
     if url == "" then url = c.home end
+    if url:sub(1, 5) == "dl://" then N.dl_act(url:sub(6)) return end
     if not url:find("://", 1, true) and url:sub(1, 6) ~= "about:" then
       url = (url:sub(1, 1) == "/" and "file://" or "http://") .. url
     end

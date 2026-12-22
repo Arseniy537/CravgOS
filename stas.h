@@ -697,6 +697,45 @@ static void stas_install_bundle(const char *name, const struct stas_ent *e, cons
     if (!entry) puts("stas: warning - the bundle has no file named like the package\n");
     stas_install_needs(name);
 }
+/* установка .stp / скрипта напрямую из буфера в памяти (например, из браузера без index.txt) */
+static int stas_install_raw(const char *name, const char *b, int n) {
+    if (!stas_okname(name) || !b || n <= 0) { stas_err = "bad package name or empty data"; return -1; }
+    if (cmd_find(name)) { stas_err = "name clashes with built-in command"; return -2; }
+    if (stas_is_bundle(b, n)) {
+        int p = 0, files = 0, ok = 1;
+        while (p < n && b[p] != '\n') p++;
+        p++;
+        int prev_ns = stas_nosync;
+        stas_nosync = 1;
+        while (p < n) {
+            if (!(b[p] == '@' && p + 3 < n && b[p + 1] == '@' && b[p + 2] == ' ')) { ok = 0; break; }
+            p += 3;
+            char nm[24]; int k = 0;
+            while (p < n && b[p] != ' ' && k < 23) nm[k++] = b[p++];
+            nm[k] = 0;
+            if (p >= n || b[p] != ' ') { ok = 0; break; }
+            int sz = 0, dg = 0; p++;
+            while (p < n && b[p] >= '0' && b[p] <= '9' && sz < 100000) { sz = sz * 10 + (b[p] - '0'); p++; dg++; }
+            if (p >= n || b[p] != '\n' || !dg || !stas_okname(nm) || sz > FS_FSZ || p + 1 + sz > n) { ok = 0; break; }
+            p++;
+            int r = stas_put(nm, b + p, sz);
+            if (r < 0) { ok = 0; stas_err = "RAMFS error"; break; }
+            files++; p += sz;
+            if (p < n && b[p] == '\n') p++;
+        }
+        stas_nosync = prev_ns;
+        if (!stas_nosync && stas_dirty) { fs_sync(); stas_dirty = 0; }
+        if (!ok || !files) { if (!stas_err) stas_err = "damaged stas bundle"; return -3; }
+        stas_install_needs(name);
+        return files;
+    }
+    if (n > FS_FSZ) { stas_err = "file exceeds 8192 bytes"; return -4; }
+    int r = stas_put(name, b, n);
+    if (r < 0) { stas_err = "RAMFS write failed"; return -5; }
+    fs_sync();
+    stas_install_needs(name);
+    return 1;
+}
 static void stas_install(const char *name) {
     if (streq(name, "wm")) name = "cravgwm";
     if (!stas_okname(name)) { puts("stas: bad package name (a-z 0-9 - _ , up to 15 characters)\n"); return; }

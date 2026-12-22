@@ -12,7 +12,7 @@ function M.new(W, args)
   local r = UI.config("cravgfm") or {a = {}, list = function() return {} end} a = r.a
   if init and not c.win then c.w, c.h = U.num(a.width, 580), U.num(a.height, 400) end
   c.bg, c.fg, c.sel, c.dir, c.pw = U.color(a.bg, 0x1e1e2e), U.color(a.fg, 0xdddddd), U.color(a.selbg, 0x2a5caa), U.color(a.dircolor, 0x66aaff), U.num(a.preview, 200)
-  assoc = {bmp = "cravgpaint %f"}
+  assoc = {bmp = "cravgpaint %f", wav = "cravgplay %f", cva = "cravgplay %f"}
   for _, e in ipairs(U.split("txt,md,log,cfg,ini,xml,lua,sh,csv,json", ",")) do assoc[e] = "cravgedit %f" end
   for _, e in ipairs(r:list("assoc")) do assoc[(e.a.ext or ""):lower()] = e.a.command end
   books = r:list("bookmark")
@@ -24,7 +24,7 @@ function M.new(W, args)
  function c:load()
   c.path = norm(c.path) if not F.isdir(c.path) then c.path = "/" end
   local l, hid, d, f, it = F.list(c.path) or {}, U.bool(a.hidden, false), {}, {}, c.path ~= "/" and {{n = "..", dir = true}} or {}
-  for _, n in ipairs(l) do if hid or n:sub(1, 1) ~= "." then if n:sub(-1) == "/" then d[#d + 1] = n else f[#f + 1] = n end end end
+  for _, n in ipairs(l) do if hid or n:sub(1, 1) ~= "." then local t = n:sub(-1) == "/" and d or f t[#t + 1] = n end end
   table.sort(d) table.sort(f)
   for _, n in ipairs(d) do it[#it + 1] = {n = n:sub(1, -2), dir = true} end
   for _, n in ipairs(f) do local t = F.read(join(c.path, n)) it[#it + 1] = {n = n, size = t and #t or 0} end
@@ -39,9 +39,9 @@ function M.new(W, args)
    else c.path = join(c.path, it.n) end
    c.i, c.top = 1, 0 c:load() return
   end
-  local p = join(c.path, it.n) if fe then W.run("cravgedit " .. p) return end
-  local k = #it.n while k > 0 and it.n:sub(k, k) ~= "." do k = k - 1 end
-  local ext = k > 0 and it.n:sub(k + 1):lower() or "" local cmd = assoc[ext]
+  local p, ext = join(c.path, it.n), "" if fe then W.run("cravgedit " .. p) return end
+  for k = #it.n, 1, -1 do if it.n:sub(k, k) == "." then ext = it.n:sub(k + 1):lower() break end end
+  local cmd = assoc[ext]
   if cmd then local m = cmd:find("%f", 1, true) W.run(m and (cmd:sub(1, m - 1) .. p .. cmd:sub(m + 2)) or (cmd .. " " .. p))
   elseif is_txt(p) then W.run("cravgedit " .. p) else c.msg = "no assoc ." .. ext end
  end
@@ -66,13 +66,13 @@ function M.new(W, args)
   G.fill(lw, 24, 1, h - 48, fg, 60)
   local it = ls[c.i]
   if it and not it.dir then
-   local p = join(c.path, it.n)
-   if it.n:sub(-4):lower() == ".bmp" then
+   local p, e = join(c.path, it.n), it.n:sub(-4):lower()
+   if e == ".bmp" then
     local bs = G.bmp(p)
     if bs then local iw, ih = G.sizeof(bs) if iw > 0 and ih > 0 then local k = mn((pw - 12) * 100 // iw, (h - 60) * 100 // ih, 400) if k > 0 then G.scale(bs, lw + 6, 30, iw * k // 100, ih * k // 100) end end G.free(bs) end
    else
     local t, ln, y, pos = F.read(p) or "", 0, 30, 1
-    while y < h - 30 and pos <= #t and ln < 40 do local e = t:find("\n", pos, true) or #t + 1 G.text(lw + 6, y, U.fit(t:sub(pos, e - 1), mx(16, pw - 10)), fg) pos, y, ln = e + 1, y + 16, ln + 1 end
+    while y < h - 30 and pos <= #t and ln < 40 do local q = t:find("\n", pos, true) or #t + 1 G.text(lw + 6, y, U.fit(t:sub(pos, q - 1), mx(16, pw - 10)), fg) pos, y, ln = q + 1, y + 16, ln + 1 end
    end
   end
   G.fill(0, h - 24, w, 24, fg, 20)

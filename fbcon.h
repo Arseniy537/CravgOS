@@ -3,6 +3,10 @@
  * а fbc_sync() перерисовывает изменившиеся клетки 80x25 на экран шрифтом 8x16 (масштаб - целое число раз). */
 #ifndef FBCON_H
 #define FBCON_H
+#include "version.h"
+#ifndef XBSS
+#define XBSS
+#endif
 #ifndef GX_MOUSE_INIT
 #define GX_MOUSE_INIT() do {} while (0)
 #endif
@@ -11,7 +15,7 @@ static void stas_install(const char *name);
 static void stas_update(void);
 static void stas_wm_offline(const char *const *pkgs, unsigned n);
 static void reboot(void);
-static u16 fbc_shadow[W * H];
+static u16 fbc_shadow[W * H] XBSS;
 static int fbc_scale = 1, fbc_ox, fbc_oy, fbc_curx = -1, fbc_cury = -1, fbc_curvis;
 static u32 fbc_last;
 static const u32 fbc_pal[16] = { 0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
@@ -116,21 +120,23 @@ static void cmd_wm(char *args) {
     }
     static const char *const pkgs[] = {
         "cravgwm", "cravgbar", "cravgbg", "cravgrun", "cravgterm",
-        "cravgfm", "cravgedit", "cravgpaint", "cravgweb", "cravgconf", "cravgtask", "cwm-doc"
+        "cravgfm", "cravgedit", "cravgpaint", "cravgweb", "cravgplay", "cravginst", "cravgconf", "cravgtask", "cwm-doc"
     };
     int need_wm = (fs_resolve("/apps/cravgwm") < 0);
     int need_upg = (!need_wm && (fs_resolve("/apps/cravgedit") < 0 || fs_resolve("/apps/cravgpaint") < 0 ||
-                    fs_resolve("/apps/cravgweb") < 0 || fs_resolve("/apps/cravgconf") < 0 ||
+                    fs_resolve("/apps/cravgweb") < 0 || fs_resolve("/apps/cravgplay") < 0 ||
+                    fs_resolve("/apps/cravginst") < 0 || fs_resolve("/apps/cravgconf") < 0 ||
                     fs_resolve("/apps/cravgtask") < 0 || fs_resolve("/apps/ct-tty") < 0));
     if (need_wm || need_upg) {
-        puts(need_wm ? "Installing cravgwm and companion packages...\n" : "Upgrading WM packages to 0.9.3...\n");
+        puts(need_wm ? "Installing cravgwm and companion packages...\n" : "Upgrading WM packages to " CRAVGOS_VERSION "...\n");
         stas_update();
         if (need_wm) stas_install("cravgwm");
         if (need_upg || fs_resolve("/apps/cravgtask") < 0) {
             for (unsigned i = 0; i < sizeof pkgs / sizeof pkgs[0]; i++) stas_install(pkgs[i]);
         }
-        if (fs_resolve("/apps/cravgwm") < 0 || fs_resolve("/apps/cravgtask") < 0 || fs_resolve("/apps/ct-tty") < 0) {
-            puts("Installing built-in offline WM 0.9.3 packages...\n");
+        if (fs_resolve("/apps/cravgwm") < 0 || fs_resolve("/apps/cravgtask") < 0 ||
+            fs_resolve("/apps/cravgplay") < 0 || fs_resolve("/apps/cravginst") < 0 || fs_resolve("/apps/ct-tty") < 0) {
+            puts("Installing built-in offline WM " CRAVGOS_VERSION " packages...\n");
             stas_wm_offline(pkgs, (unsigned)(sizeof pkgs / sizeof pkgs[0]));
         }
     }
