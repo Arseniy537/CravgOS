@@ -380,7 +380,7 @@ long_entry:
     movw %ax, %gs
     movw %ax, %ss
     movq $0x980000, %rsp
-    subq $40, %rsp
+    subq $32, %rsp           # 16-byte aligned before call kmain + 32-byte Win64 shadow space
     cld
 
     # Включаем FPU и SSE (CR0.EM=0, CR0.MP=1, CR4.OSFXSR=1, CR4.OSXMMEXCPT=1)
@@ -485,7 +485,8 @@ isr_common:
     movq %rsp, %rdi
     movq %rsp, %rcx
     movq $exc_stack_top, %rsp
-    subq $40, %rsp           # выравнивание 16 байт + shadow space
+    andq $-16, %rsp          # гарантия 16-байтового выравнивания до call
+    subq $32, %rsp           # 32-byte Win64 shadow space (rsp % 16 == 0 перед call)
     call exception_handler
 2:  hlt
     jmp 2b

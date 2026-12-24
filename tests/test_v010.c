@@ -180,7 +180,7 @@ int main(void) {
         "print('PLAY:', p2.playing, ci and ci.w, p.loop)\n"
         "print('INST:', ic.done, ic.prog, os.version())\n");
     CHECK(strstr(out, "PLAY:\ttrue\t48\ttrue\n"));
-    CHECK(strstr(out, "INST:\ttrue\t100\t0.11.0\n"));
+    CHECK(strstr(out, "INST:\ttrue\t100\t0.12.0\n"));
     CHECK(strstr(inst_pkgs, "cravgwm") && strstr(inst_pkgs, "cravgplay"));
     CHECK(!strcmp(inst_user, "user") && !strcmp(inst_host, "cravgos") && !strcmp(inst_boot, "wmboot"));
 

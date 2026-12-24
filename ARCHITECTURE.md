@@ -1,4 +1,4 @@
-# Архитектура Cravgos 0.11.0 (`x86_64`)
+# Архитектура Cravgos 0.12.0 (`x86_64`)
 
 ## 1. Загрузка и карта памяти
 
@@ -24,7 +24,7 @@
 | [kheap.h](kheap.h) | Динамическая куча (`kmalloc`/`kcalloc`/`krealloc`/`kfree`/`kmalloc_aligned`) с объединением блоков |
 | [iso9660.h](iso9660.h) | Драйвер ATAPI CD-ROM (PIO `READ(12)`) и парсер ISO9660 для чтения файлов > 8192 Б (`/bin/*.elf`, `/share/*`) |
 | [cravg_abi.h](cravg_abi.h), [elf.h](elf.h) | ABI v1 (`struct cravg_api`, `struct cravg_app_desc`) и загрузчик релоцируемых ELF64 (`ET_DYN` / `ET_EXEC`) |
-| [sdk/](sdk/) и [apps/](apps/) | Минимальный C/C++ runtime (`new`/`delete`, конструкторы, `libc`), линкер-скрипты и нативные C++ ELF-приложения (`/bin/demo.elf`, `/bin/hello.elf`) |
+| [sdk/](sdk/), [apps/](apps/), [third_party/litehtml/](third_party/litehtml/) | Минимальный C/C++17 STL runtime (`new`/`delete`, RB-tree/list, SSE2 math), шрифтовой пакет `fonts.cfp` и нативные ELF64-приложения (`/bin/liteweb.elf` на `litehtml 0.10`, `/bin/demo.elf`, `/bin/hello.elf`) |
 | [kernel.c](kernel.c) | Точка входа `kmain()`, прерывания/IDT, клавиатура/мышь, PCI, шелл, команды, классический `gui` и клей между подсистемами |
 | [fs.h](fs.h) | Иерархическая RAMFS (`128` узлов x `8192` байт) |
 | [storage.h](storage.h) | ATA PIO драйвер, суперблок `CravgFS v2`, `/etc/fstab`, таблица монтирования `/mnt`, `lsblk`/`mount`/`umount`/`mkfs`, пошаговый TUI-инсталлятор (Void/Arch стиль) |

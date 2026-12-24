@@ -113,7 +113,7 @@ mb_long_entry:
     movw %ax, %fs
     movw %ax, %gs
     movq $0x980000, %rsp
-    subq $40, %rsp
+    subq $32, %rsp           # 16-byte aligned before call kmain + 32-byte shadow space
     cld
 
     # Включаем FPU и SSE (CR0.EM=0, CR0.MP=1, CR4.OSFXSR=1, CR4.OSXMMEXCPT=1)
@@ -216,7 +216,8 @@ isr_common_mb:
     movq %rsp, %rdi
     movq %rsp, %rcx
     movq $exc_stack_top_mb, %rsp
-    subq $40, %rsp
+    andq $-16, %rsp
+    subq $32, %rsp
     call exception_handler
 3:  hlt
     jmp 3b

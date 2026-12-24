@@ -1,15 +1,23 @@
-# Cravgos (CravOS) v0.11.0 (x86_64)
+# Cravgos (CravOS) v0.12.0 (x86_64)
 
 **Cravgos** — учебная автономная 64-битная операционная система (**x86_64 / AMD64 Long Mode**), написанная на freestanding Си/C++ и ассемблере без использования стандартной библиотеки (`libc`) и сторонних зависимостей.
 
-ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), настраивает 4-уровневую страничную адресацию (PML4 Huge Pages 2 МБ), включает SSE/SSE2 и загружает нативные релоцируемые ELF64-приложения прямо с ISO9660.
+ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), настраивает 4-уровневую страничную адресацию (PML4 Huge Pages 2 МБ), включает SSE/SSE2, загружает нативные релоцируемые ELF64-приложения с ISO9660 и поставляется с нативным CSS3-браузером на движке **`litehtml 0.10`**.
 
 > Документация проекта разделена по тематическим файлам:
-> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.11.0`)
-> - **Архитектура системы**: [`ARCHITECTURE.md`](ARCHITECTURE.md) (карта памяти, `kheap`, ISO9660, ELF64 ABI v1, CravgFS v2, аудио `CVA1` и `cravgwm`)
+> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.12.0`)
+> - **Архитектура системы**: [`ARCHITECTURE.md`](ARCHITECTURE.md) (карта памяти, `kheap`, ISO9660, ELF64 ABI v1, `litehtml`, CravgFS v2, аудио `CVA1` и `cravgwm`)
 > - **Версия системы**: единый источник истины в [`VERSION`](VERSION) и [`version.h`](version.h) (`CRAVGOS_VERSION` в Си и Lua)
 
 ---
+
+## Что нового в версии 0.12.0
+
+1. **Нативный веб-браузер на базе `litehtml 0.10` + `gumbo` (`/bin/liteweb.elf`)**:
+   - Полноценный парсер HTML5 (`gumbo`) и движок раскладки **CSS3** (`display: flex`, таблицы, отступы, границы, градиенты, внешние `.css` таблицы стилей).
+   - Сглаженные пропорциональные UTF-8 шрифты (`/share/fonts.cfp`, 13 начертаний 12–32 px, полная Кириллица + Латиница).
+   - Интерактивные HTML-формы (`<input>`, `<button>`, `<form>` — работает поиск в Википедии), кэш картинок (PNG/JPEG/GIF/BMP), динамический буфер HTTP/HTTPS до **1 МиБ** в `kheap`, загрузка файлов в `/downloads/`, локальные страницы `about:start`, `about:demo`, `iso://` и `file://`.
+   - Запуск в `cravgwm`: кнопка **LiteWeb** на панели, `Super+B`, `LiteWeb Browser` в `cravgrun`, или команда `liteweb [url]` / `browser` в `cravgterm`.
 
 ## Что нового в версии 0.11.0
 

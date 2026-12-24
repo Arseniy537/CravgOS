@@ -5,6 +5,24 @@
 
 ---
 
+## [0.12.0] — 2026-12-24
+
+### Нативный браузер на движке `litehtml 0.10` (`liteweb.elf`)
+- **Порт `litehtml 0.10` + `gumbo` (C99/C++17):** полноценный HTML5-парсер и CSS3-движок вёрстки (блочная модель, `display: flex`, таблицы, границы, градиенты, каскад стилей, внешние `<link rel="stylesheet">`) скомпилированы в автономный релоцируемый ELF64-модуль `/bin/liteweb.elf` (`~1.13 МиБ`, нулевые внешние зависимости).
+- **Поддержка C++17 STL ([sdk/cravg_stl_rt.cpp](sdk/cravg_stl_rt.cpp)):** реализованы узлы `std::map`/`std::set` (RB-tree), `std::list`, инстанциация `std::string`, математика SSE2 (`sqrt`, `pow`, `sin`/`cos`/`tan`/`atan2`, `floor`/`ceil`/`round`/`fmod`) и C stdlib (`strtol`, `strcasecmp`, `memchr`).
+- **Сглаженные пропорциональные UTF-8 шрифты ([tools/gen_fontpack.py](tools/gen_fontpack.py), [apps/fontpack.h](apps/fontpack.h)):** пакет `/share/fonts.cfp` (13 начертаний Segoe UI Regular/Bold и Consolas, 12–32 px, полная Латиница + Кириллица + веб-типографика) с альфа-смешиванием прямо в ARGB-поверхность.
+- **Функции браузера ([apps/liteweb.cpp](apps/liteweb.cpp)):**
+  - панель инструментов (`<`, `>`, `R`, `Home`, `Demo`, адресная строка с `Ctrl+L`/`Ctrl+C`/`Ctrl+V`, `Go`), полоса прокрутки, колесо мыши, подсветка ссылок в строке состояния;
+  - интерактивные HTML-формы (`<input type="text">`, `<input type="submit">`, `<button>`, `<form action=... method="get">`) — работает поиск в Википедии и встроенная форма `about:demo`;
+  - кэш картинок (`PNG`/`JPEG`/`GIF`/`BMP`) и внешних `.css`, динамический буфер HTTP/TLS до **1 МиБ** в `kheap` с автоматическим переходом по редиректам (`http_get_follow` в `abi_http_get`), загрузка бинарных файлов в `/downloads/`, локальные страницы `about:start`, `about:demo`, `iso://...` и `file://...`;
+  - интеграция в `cravgwm`: кнопка `LiteWeb` на панели `cravgbar`, пункт `LiteWeb Browser` в `cravgrun`, горячая клавиша `Super+B`, команды `liteweb` / `browser` / `lw` в `cravgterm`.
+- **Производительность и стабильность ядра/runtime под C++ SSE:**
+  - исправлено 16-байтовое выравнивание стека `RSP` перед `call kmain` / `exception_handler` / `shell_main` ([boot_iso.s](boot_iso.s), [boot.s](boot.s), [kernel.c](kernel.c)) для корректной работы SSE-инструкций `movaps` на реальном железе и VirtualBox;
+  - аллокатор [kheap.h](kheap.h) переведён на O(1) сегрегированный free-list (10 корзин размеров + coalescing), ускорив парсинг крупных веб-страниц (включая статьи Википедии > 600 КиБ) на порядки;
+  - добавлено форматирование `%f`/`%g` в `vsnprintf` ([sdk/cravg_rt.cpp](sdk/cravg_rt.cpp)) для точного кэширования шрифтов `litehtml` по размеру.
+
+---
+
 ## [0.11.0] — 2026-12-24
 
 ### Платформа нативных C/C++ ELF64-приложений (подготовка к браузеру `litehtml` 0.12.0)

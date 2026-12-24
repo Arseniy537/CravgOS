@@ -1,21 +1,21 @@
 # Сборка Cravgos x86_64: нужны gcc, g++, binutils и python
 CFLAGS = -I. -m64 -mgeneral-regs-only -ffreestanding -fno-pie -fno-stack-protector -mno-red-zone -mno-stack-arg-probe -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-exceptions -fno-tree-loop-distribute-patterns -fno-optimize-sibling-calls -Os -Wall -Wextra
-CXXFLAGS_APP = -I. -Isdk -m64 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -mno-red-zone -mno-stack-arg-probe -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-use-cxa-atexit -fno-tree-loop-distribute-patterns -Os -Wall -Wextra
+CXXFLAGS_APP = -I. -Isdk -m64 -std=c++17 -fno-exceptions -fno-rtti -fno-builtin -fno-stack-protector -mno-red-zone -mno-stack-arg-probe -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-tree-loop-distribute-patterns -Os -DCRAVGOS_APP=1 -DLITEHTML_NO_THREADS=1 -D_GLIBCXX_EXTERN_TEMPLATE=0 -D_CRTIMP= -DNDEBUG -Wall -Wextra -Wno-unused-parameter
 
 ifeq ($(OS),Windows_NT)
     PYTHON ?= python
     LDFLAGS ?= --image-base 0x0
-    APP_LDFLAGS = --image-base 0x10000000 --dynamicbase -T sdk/app_pe.ld
+    APP_LDFLAGS = --image-base 0x10000000 --dynamicbase --gc-sections -T sdk/app_pe.ld
     RM ?= del /f /q 2>nul || exit 0
 else
     PYTHON ?= python3
     LDFLAGS ?= -m elf_x86_64
     CXXFLAGS_APP += -fPIC
-    APP_LDFLAGS = -m elf_x86_64 -pie -T sdk/app_elf.ld
+    APP_LDFLAGS = -m elf_x86_64 -pie --gc-sections -T sdk/app_elf.ld
     RM ?= rm -rf
 endif
 
-NATIVE_APPS = iso_root/bin/hello.elf iso_root/bin/demo.elf
+NATIVE_APPS = iso_root/bin/hello.elf iso_root/bin/demo.elf iso_root/bin/liteweb.elf
 
 all: bootx64.efi $(NATIVE_APPS) cravgos.iso cravgos.bin
 
@@ -24,6 +24,15 @@ bootx64.efi: boot_efi.c version.h
 
 sdk/cravg_rt.o: sdk/cravg_rt.cpp sdk/cravg_sdk.h cravg_abi.h
 	g++ $(CXXFLAGS_APP) -c $< -o $@
+
+sdk/cravg_stl_rt.o: sdk/cravg_stl_rt.cpp sdk/cravg_sdk.h cravg_abi.h
+	g++ $(CXXFLAGS_APP) -c $< -o $@
+
+build/litehtml/liblitehtml.a: tools/build_litehtml.py
+	$(PYTHON) tools/build_litehtml.py
+
+iso_root/share/fonts.cfp: tools/gen_fontpack.py
+	$(PYTHON) tools/gen_fontpack.py $@
 
 iso_root/bin/hello.elf: apps/hello.cpp sdk/cravg_rt.o sdk/cravg_sdk.h cravg_abi.h tools/mkelf.py
 	$(PYTHON) -c "import os; os.makedirs('iso_root/bin', exist_ok=True)"
@@ -36,6 +45,12 @@ iso_root/bin/demo.elf: apps/cravgdemo.cpp sdk/cravg_rt.o sdk/cravg_sdk.h cravg_a
 	g++ $(CXXFLAGS_APP) -c $< -o apps/cravgdemo.o
 	ld $(APP_LDFLAGS) -o apps/cravgdemo.raw sdk/cravg_rt.o apps/cravgdemo.o
 	$(PYTHON) tools/mkelf.py apps/cravgdemo.raw $@
+
+iso_root/bin/liteweb.elf: apps/liteweb.cpp apps/fontpack.h sdk/cravg_rt.o sdk/cravg_stl_rt.o build/litehtml/liblitehtml.a tools/mkelf.py
+	$(PYTHON) -c "import os; os.makedirs('iso_root/bin', exist_ok=True)"
+	g++ $(CXXFLAGS_APP) -Ithird_party/litehtml/include -Ithird_party/litehtml/include/litehtml -c $< -o apps/liteweb.o
+	ld $(APP_LDFLAGS) -o apps/liteweb.raw sdk/cravg_rt.o sdk/cravg_stl_rt.o apps/liteweb.o build/litehtml/liblitehtml.a
+	$(PYTHON) tools/mkelf.py apps/liteweb.raw $@
 
 boot_iso.o: boot_iso.s cyrfont.inc
 	as $< -o $@
@@ -55,7 +70,7 @@ cravgos.elf: boot_iso.o kernel.o linker_iso.ld
 	$(PYTHON) -c "import subprocess,re; h=subprocess.check_output(['objdump','-h','$@'],text=True); m={n:int(sz,16)+int(vma,16) for n,sz,vma in re.findall(r'\.(\w+)\s+([0-9a-f]+)\s+([0-9a-f]+)',h)}; assert m['bss']<0x90000 and m['bigbss']<0x900000, f'section overflow: {m}'"
 cravgos.img: cravgos.elf
 	objcopy -O binary -R .bigbss -R .reloc $< $@
-cravgos.iso: cravgos.img mkiso.py bootx64.efi $(NATIVE_APPS)
+cravgos.iso: cravgos.img mkiso.py bootx64.efi $(NATIVE_APPS) iso_root/share/fonts.cfp
 	$(PYTHON) mkiso.py cravgos.img $@ bootx64.efi --tree iso_root
 
 # Альтернатива: через GRUB (нужны grub-mkrescue, xorriso)

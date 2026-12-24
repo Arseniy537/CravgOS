@@ -12,6 +12,7 @@ extern "C" {
 
 extern const struct cravg_api *cravg_g_api;
 
+#ifndef CRAVG_NO_LIBC_DECLS
 void *malloc(size_t size);
 void *calloc(size_t nmemb, size_t size);
 void *realloc(void *ptr, size_t size);
@@ -38,9 +39,11 @@ int isdigit(int c);
 int isalpha(int c);
 int tolower(int c);
 int toupper(int c);
+#endif
 
 /* Главная точка входа пользовательского приложения (реализуется в apps/) */
 int cravg_main(const struct cravg_api *api, int mode, const char *args, struct cravg_app_desc *out_desc);
+void cravg_run_dtors(void);
 
 #ifdef __cplusplus
 }

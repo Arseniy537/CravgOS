@@ -95,7 +95,7 @@ int main(void) {
     T("local a <const> = 1", "lua: t:1: unexpected symbol\n");
     T("print(('x'):rep(0), #('x'):rep(100))", "\t100\n");
     T("print(os.date().year, os.date().month, os.date().day, os.date().wday, os.time())", "2026\t11\t7\t7\t1794054896\n");
-    T("print(CRAVGOS_VERSION, os.version(), CRAVGOS_VERSION == os.version())", "0.11.0\t0.11.0\ttrue\n");
+    T("print(CRAVGOS_VERSION, os.version(), CRAVGOS_VERSION == os.version())", "0.12.0\t0.12.0\ttrue\n");
     T("local function r(n) return r(n+1) end r(1)", "lua: t:1: stack overflow\n");
     T("print(fs.write('/etc/x','hi'))", "false\twriting is allowed only under /lua\n");
     T("print(fs.write('/lua/a.txt','hello'), fs.read('/lua/a.txt'), fs.exists('/lua/a.txt'), fs.isdir('/lua'), #fs.list('/lua'), fs.append('/lua/a.txt',' w'), fs.read('/lua/a.txt'), fs.remove('/lua/a.txt'), fs.exists('/lua/a.txt'))", "true\thello\ttrue\ttrue\t1\ttrue\thello w\ttrue\tfalse\n");

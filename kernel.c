@@ -3713,16 +3713,32 @@ static cravg_u8 *abi_http_get(const char *url, cravg_u32 *out_len, int *out_stat
     if (!url || !nic_ok) return 0;
     if (!net_conf_done) { net_conf_done = 1; net_dhcp_ok = net_dhcp() == 0; }
     struct hres r; r.url[0] = 0;
-    http_buf = http_data; http_max = sizeof http_data - 1;
-    int e = http_fetch(url, &r);
+    u8 *prev_hb = http_buf, *prev_hr = http_raw;
+    int prev_hm = http_max, prev_hrm = http_rawmax;
+    u8 *big_hb = (u8 *)kmalloc(1024u * 1024u);
+    u8 *big_hr = (u8 *)kmalloc(1024u * 1024u);
+    if (big_hb && big_hr) {
+        http_buf = big_hb; http_max = (1024 * 1024) - 1;
+        http_raw = big_hr; http_rawmax = (1024 * 1024) - 1;
+    } else {
+        http_buf = http_data; http_max = sizeof http_data - 1;
+    }
+    int e = http_get_follow(url, &r);
     if (out_status) *out_status = r.status;
     if (ctype_out && ctype_cap > 0) web_scpy(ctype_out, ctype_cap, r.ctype);
-    if (e != 0 || r.body_len <= 0) return 0;
-    cravg_u8 *res = (cravg_u8 *)kmalloc((u64)r.body_len + 1u);
-    if (!res) return 0;
-    for (int i = 0; i < r.body_len; i++) res[i] = (cravg_u8)http_data[r.body_off + i];
-    res[r.body_len] = 0;
-    if (out_len) *out_len = (cravg_u32)r.body_len;
+    cravg_u8 *res = 0;
+    if (e == 0 && r.body_len > 0) {
+        res = (cravg_u8 *)kmalloc((u64)r.body_len + 1u);
+        if (res) {
+            for (int i = 0; i < r.body_len; i++) res[i] = (cravg_u8)http_buf[r.body_off + i];
+            res[r.body_len] = 0;
+            if (out_len) *out_len = (cravg_u32)r.body_len;
+        }
+    }
+    http_buf = prev_hb; http_max = prev_hm;
+    http_raw = prev_hr; http_rawmax = prev_hrm;
+    if (big_hb) kfree(big_hb);
+    if (big_hr) kfree(big_hr);
     return res;
 }
 static int abi_img_decode_surf(const cravg_u8 *data, cravg_u32 len, int *w_out, int *h_out) {
@@ -4550,7 +4566,7 @@ void exception_handler(struct exc_frame *f) {
     while (key_poll() < 0) __asm__ volatile("pause");
     depth = 0;
     color = th->base; clear(); cursor_show();
-    __asm__ volatile("movq $0x980000, %%rsp\n\tcall shell_main\n" : : : "memory");
+    __asm__ volatile("movq $0x980000, %%rsp\n\tsubq $32, %%rsp\n\tcall shell_main\n" : : : "memory");
     for (;;) __asm__ volatile("hlt");
 }
 

@@ -61,6 +61,12 @@ int memcmp(const void *a, const void *b, size_t n) {
     return 0;
 }
 
+void *memchr(const void *s, int c, size_t n) {
+    const unsigned char *p = (const unsigned char *)s;
+    for (size_t i = 0; i < n; i++) if (p[i] == (unsigned char)c) return (void *)(p + i);
+    return nullptr;
+}
+
 size_t strlen(const char *s) { size_t n = 0; while (s && s[n]) n++; return n; }
 
 int strcmp(const char *a, const char *b) {
@@ -135,15 +141,49 @@ static void fmt_u64(char *buf, size_t cap, size_t *pos, cravg_u64 v, unsigned ba
     while (n > 0) fmt_put(buf, cap, pos, tmp[--n]);
 }
 
+static void fmt_float(char *buf, size_t cap, size_t *pos, double v, int prec, int strip_zeros) {
+    if (v != v) { fmt_str(buf, cap, pos, "nan"); return; }
+    if (v < 0.0) { fmt_put(buf, cap, pos, '-'); v = -v; }
+    if (v > 1e18) { fmt_str(buf, cap, pos, "inf"); return; }
+    if (prec < 0) prec = 6;
+    if (prec > 9) prec = 9;
+    double scale = 1.0;
+    for (int i = 0; i < prec; i++) scale *= 10.0;
+    cravg_u64 rounded = (cravg_u64)(v * scale + 0.5);
+    cravg_u64 iscale = (cravg_u64)(scale + 0.5);
+    cravg_u64 ip = iscale ? (rounded / iscale) : rounded;
+    cravg_u64 fp = iscale ? (rounded % iscale) : 0;
+    fmt_u64(buf, cap, pos, ip, 10, 0, 0, ' ');
+    if (prec > 0) {
+        char fbuf[16];
+        for (int i = prec - 1; i >= 0; i--) { fbuf[i] = (char)('0' + (fp % 10)); fp /= 10; }
+        int flen = prec;
+        if (strip_zeros) { while (flen > 0 && fbuf[flen - 1] == '0') flen--; }
+        if (flen > 0) {
+            fmt_put(buf, cap, pos, '.');
+            for (int i = 0; i < flen; i++) fmt_put(buf, cap, pos, fbuf[i]);
+        }
+    }
+}
+
 int vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap) {
     size_t pos = 0;
     for (const char *p = fmt; p && *p; p++) {
         if (*p != '%') { fmt_put(buf, cap, &pos, *p); continue; }
         p++;
-        char padc = ' '; int pad = 0; int lng = 0;
+        char padc = ' '; int pad = 0; int prec = -1; int lng = 0;
+        if (*p == '-' || *p == '+' || *p == ' ' || *p == '#') p++;
         if (*p == '0') { padc = '0'; p++; }
         while (isdigit(*p)) { pad = pad * 10 + (*p - '0'); p++; }
-        while (*p == 'l') { lng++; p++; }
+        if (*p == '.') {
+            p++; prec = 0;
+            while (isdigit(*p)) { prec = prec * 10 + (*p - '0'); p++; }
+        }
+        while (*p == 'l' || *p == 'z' || *p == 'h') {
+            if (*p == 'l') lng++;
+            else if (*p == 'z') lng = 2;
+            p++;
+        }
         if (*p == '%') fmt_put(buf, cap, &pos, '%');
         else if (*p == 'c') fmt_put(buf, cap, &pos, (char)va_arg(ap, int));
         else if (*p == 's') fmt_str(buf, cap, &pos, va_arg(ap, const char *));
@@ -159,12 +199,28 @@ int vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap) {
                           (lng >= 2 ? va_arg(ap, unsigned long long) : (lng == 1 ? (cravg_u64)va_arg(ap, unsigned long) : (cravg_u64)va_arg(ap, unsigned)));
             if (*p == 'p') { fmt_put(buf, cap, &pos, '0'); fmt_put(buf, cap, &pos, 'x'); }
             fmt_u64(buf, cap, &pos, v, 16, *p == 'X', pad, padc);
+        } else if (*p == 'f' || *p == 'F' || *p == 'g' || *p == 'G') {
+            double v = va_arg(ap, double);
+            fmt_float(buf, cap, &pos, v, prec, (*p == 'g' || *p == 'G'));
         } else if (*p) {
             fmt_put(buf, cap, &pos, *p);
         }
     }
     if (cap > 0) buf[pos < cap ? pos : cap - 1] = 0;
     return (int)pos;
+}
+
+int cravg_vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap) {
+    return vsnprintf(buf, cap, fmt, ap);
+}
+
+int printf(const char *fmt, ...) {
+    char buf[256];
+    va_list ap; va_start(ap, fmt);
+    int r = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (cravg_g_api && cravg_g_api->serial_puts) cravg_g_api->serial_puts(buf);
+    return r;
 }
 
 int snprintf(char *buf, size_t cap, const char *fmt, ...) {
@@ -174,10 +230,30 @@ int snprintf(char *buf, size_t cap, const char *fmt, ...) {
     return r;
 }
 
+static struct { void (*fn)(void *); void *arg; } g_atexit_list[256];
+static int g_atexit_cnt = 0;
+
 void __cxa_pure_virtual(void) {
     if (cravg_g_api && cravg_g_api->serial_puts) cravg_g_api->serial_puts("ERR: pure virtual call\n");
 }
-int __cxa_atexit(void (*f)(void *), void *a, void *d) { (void)f; (void)a; (void)d; return 0; }
+int __cxa_atexit(void (*f)(void *), void *a, void *d) {
+    (void)d;
+    if (f && g_atexit_cnt < 256) {
+        g_atexit_list[g_atexit_cnt].fn = f;
+        g_atexit_list[g_atexit_cnt].arg = a;
+        g_atexit_cnt++;
+    }
+    return 0;
+}
+void cravg_run_dtors(void) {
+    while (g_atexit_cnt > 0) {
+        g_atexit_cnt--;
+        g_atexit_list[g_atexit_cnt].fn(g_atexit_list[g_atexit_cnt].arg);
+    }
+}
+int atexit(void (*f)(void)) {
+    return __cxa_atexit((void (*)(void *))(void *)f, nullptr, nullptr);
+}
 int __cxa_guard_acquire(cravg_u64 *g) { return !*(unsigned char *)g; }
 void __cxa_guard_release(cravg_u64 *g) { *(unsigned char *)g = 1; }
 void __cxa_guard_abort(cravg_u64 *g) { (void)g; }

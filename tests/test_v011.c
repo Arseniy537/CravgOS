@@ -188,7 +188,7 @@ int main(void) {
         char err[96]; err[0] = 0;
         outn = 0; out[0] = 0;
         int rc1 = elf_run_cli("/bin/hello.elf", "cli-test", &cravg_kernel_api, err, sizeof err);
-        CHECK(rc1 == 0 && strstr(out, "Hello from Native C++ ELF64 on CravgOS 0.11.0") && strstr(out, "ctor=110") && strstr(out, "sum(1^2..5^2)=55"));
+        CHECK(rc1 == 0 && strstr(out, "Hello from Native C++ ELF64 on CravgOS 0.12.0") && strstr(out, "ctor=110") && strstr(out, "sum(1^2..5^2)=55"));
 
         outn = 0; out[0] = 0;
         int rc2 = elf_run_cli("/bin/demo.elf", "", &cravg_kernel_api, err, sizeof err);
@@ -232,7 +232,7 @@ int main(void) {
         "local hp2 = os.heap()\n"
         "gfx.free(sf) gfx.close()\n"
         "print('NAT:', #ls, c.class, tk, hp.mods, hp2.mods)\n");
-    CHECK(strstr(out, "NAT:\t2\tcravgdemo\ttrue\t1\t0\n"));
+    CHECK(strstr(out, "NAT:\t3\tcravgdemo\ttrue\t1\t0\n"));
 
     fclose(g_iso_fp);
     if (fails) { printf("test_v011: %d FAILED\n", fails); return 1; }
