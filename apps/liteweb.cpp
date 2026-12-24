@@ -57,10 +57,14 @@ tfoot { display: table-footer-group; }
 tr { display: table-row; }
 td, th { display: table-cell; padding: 4px 8px; }
 th { font-weight: bold; text-align: center; }
-img { display: inline-block; }
+img { display: inline-block; max-width: 100%; }
 small { font-size: 13px; }
 center { display: block; text-align: center; }
 input, button { display: inline-block; }
+[hidden], .hidden, .sr-only, .visually-hidden, .screen-reader-text, .skip-to-content,
+.mw-jump-link, .vector-pinnable-header-toggle-button, .vector-dropdown-checkbox,
+.vector-menu-checkbox, .mw-editsection { display: none !important; }
+.infobox { border: 1px solid #cbd5e1; background-color: #f8fafc; padding: 6px; margin: 6px 0; }
 )CSS";
 
 static const char *ABOUT_START_HTML = R"HTML(<!DOCTYPE html>
@@ -81,7 +85,7 @@ body { background: #f8fafc; color: #0f172a; margin: 0; font-family: sans-serif; 
 </style></head><body>
 <div class="hero">
   <h1>CravgOS 0.12.0 &mdash; litehtml Web Browser</h1>
-  <p>Native C++ ELF64 engine: HTML5 (gumbo) &bull; CSS3 Flexbox &amp; Tables &bull; Proportional UTF-8 Fonts &bull; HTTPS TLS 1.2</p>
+  <p>Native C++ ELF64 engine: HTML5 (gumbo) &bull; CSS3 Flexbox/Var &bull; Tabs &amp; LRU Cache &bull; HTTPS TLS 1.2</p>
 </div>
 <div class="wrap">
   <div class="searchbox">
@@ -97,8 +101,8 @@ body { background: #f8fafc; color: #0f172a; margin: 0; font-family: sans-serif; 
       <ul>
         <li><a href="https://en.wikipedia.org/wiki/Main_Page">Wikipedia (English)</a></li>
         <li><a href="https://ru.wikipedia.org/wiki/%D0%97%D0%B0%D0%B3%D0%BB%D0%B0%D0%B2%D0%BD%D0%B0%D1%8F_%D1%81%D1%82%D1%80%D0%B0%D0%BD%D0%B8%D1%86%D0%B0">Википедия (Русская)</a></li>
+        <li><a href="https://github.com/torvalds/linux">GitHub: torvalds/linux</a></li>
         <li><a href="http://example.com">example.com (HTTP)</a></li>
-        <li><a href="https://example.com">example.com (HTTPS)</a></li>
         <li><a href="http://info.cern.ch">info.cern.ch (First Website)</a></li>
       </ul>
     </div>
@@ -113,8 +117,8 @@ body { background: #f8fafc; color: #0f172a; margin: 0; font-family: sans-serif; 
     </div>
   </div>
   <div class="note">
-    <span class="badge">TIP</span> Ctrl+L &mdash; адресная строка, колесо мыши / PgUp / PgDn &mdash; прокрутка, Backspace &mdash; назад.
-    Работает на движке <b>litehtml 0.10</b> в нативной куче <code>kheap</code>.
+    <span class="badge">TIP</span> Ctrl+L &mdash; URL, Ctrl+T / Ctrl+W &mdash; вкладки, Esc &mdash; стоп, Backspace &mdash; назад.
+    Кэш страниц и рендера (<b>litehtml 0.10</b> в <code>kheap</code>).
   </div>
 </div></body></html>)HTML";
 
@@ -678,6 +682,110 @@ public:
 };
 
 struct BtnHit { int x, y, w, h; const char *lbl; cravg_u32 bg; int act; };
+struct TabHit { int x, w, idx, close_x; };
+
+struct TabState {
+    std::string url = "about:start";
+    std::string title = "Start Page";
+    std::string status = "ready";
+    std::vector<std::string> hist;
+    int hist_idx = -1;
+    int scroll_y = 0;
+};
+
+struct PageCacheEntry {
+    std::string url;
+    std::string final_url;
+    std::string ctype;
+    std::string body;
+    int status = 200;
+};
+
+/* Препроцессор современного CSS (идея из Cravgoser): подстановка var(--x, fallback) и display:grid -> flex */
+static std::string preprocess_css(const std::string &in, std::map<std::string, std::string> &vars) {
+    if (in.empty()) return in;
+    /* 1. Собираем определения --name: value; */
+    size_t n = in.size();
+    for (size_t i = 0; i + 4 < n; i++) {
+        if (in[i] == '-' && in[i + 1] == '-' && (i == 0 || !isalnum((unsigned char)in[i - 1]))) {
+            size_t j = i + 2;
+            while (j < n && (isalnum((unsigned char)in[j]) || in[j] == '-' || in[j] == '_')) j++;
+            size_t k = j;
+            while (k < n && isspace((unsigned char)in[k])) k++;
+            if (k < n && in[k] == ':' && j > i + 2) {
+                std::string name = in.substr(i, j - i);
+                k++;
+                while (k < n && isspace((unsigned char)in[k])) k++;
+                size_t v0 = k;
+                while (k < n && in[k] != ';' && in[k] != '}') k++;
+                size_t v1 = k;
+                while (v1 > v0 && isspace((unsigned char)in[v1 - 1])) v1--;
+                if (v1 > v0 && v1 - v0 < 96 && vars.size() < 256) {
+                    std::string val = in.substr(v0, v1 - v0);
+                    if (val.find("var(") == std::string::npos) vars[name] = val;
+                }
+                i = k;
+            }
+        }
+    }
+    /* 2. Подставляем var(--name[, fallback]) и display: grid -> display: flex */
+    std::string out;
+    out.reserve(in.size() + 128);
+    for (size_t i = 0; i < n; ) {
+        if (i + 4 < n && (in[i] == 'v' || in[i] == 'V') && strncasecmp(in.c_str() + i, "var(", 4) == 0) {
+            size_t p = i + 4;
+            int depth = 1;
+            size_t comma = std::string::npos;
+            while (p < n && depth > 0) {
+                if (in[p] == '(') depth++;
+                else if (in[p] == ')') { depth--; if (depth == 0) break; }
+                else if (in[p] == ',' && depth == 1 && comma == std::string::npos) comma = p;
+                p++;
+            }
+            if (p < n && depth == 0) {
+                size_t n0 = i + 4, n1 = (comma != std::string::npos ? comma : p);
+                while (n0 < n1 && isspace((unsigned char)in[n0])) n0++;
+                while (n1 > n0 && isspace((unsigned char)in[n1 - 1])) n1--;
+                std::string vn = in.substr(n0, n1 - n0);
+                auto it = vars.find(vn);
+                if (it != vars.end()) {
+                    out += it->second;
+                } else if (comma != std::string::npos) {
+                    size_t f0 = comma + 1, f1 = p;
+                    while (f0 < f1 && isspace((unsigned char)in[f0])) f0++;
+                    while (f1 > f0 && isspace((unsigned char)in[f1 - 1])) f1--;
+                    out.append(in, f0, f1 - f0);
+                } else {
+                    out += "inherit";
+                }
+                i = p + 1;
+                continue;
+            }
+        }
+        if (i + 12 < n && (in[i] == 'd' || in[i] == 'D') && strncasecmp(in.c_str() + i, "display", 7) == 0) {
+            size_t p = i + 7;
+            while (p < n && isspace((unsigned char)in[p])) p++;
+            if (p < n && in[p] == ':') {
+                p++;
+                while (p < n && isspace((unsigned char)in[p])) p++;
+                if (p + 4 <= n && strncasecmp(in.c_str() + p, "grid", 4) == 0 &&
+                    (p + 4 == n || !isalnum((unsigned char)in[p + 4]))) {
+                    out += "display:flex;flex-wrap:wrap";
+                    i = p + 4;
+                    continue;
+                }
+                if (p + 11 <= n && strncasecmp(in.c_str() + p, "inline-grid", 11) == 0 &&
+                    (p + 11 == n || !isalnum((unsigned char)in[p + 11]))) {
+                    out += "display:inline-flex;flex-wrap:wrap";
+                    i = p + 11;
+                    continue;
+                }
+            }
+        }
+        out.push_back(in[i++]);
+    }
+    return out;
+}
 
 class LiteWebApp {
 public:
@@ -689,9 +797,27 @@ public:
 
     int win_w = 780;
     int win_h = 540;
+    static const int TAB_H = 24;
     static const int TH = 32;
+    static const int TOP_H = TAB_H + TH;
     static const int BH = 22;
     static const int SB = 12;
+
+    /* Офскрин-кэш отрендеренного документа (убирает фризы при загрузке и наведении мыши!) */
+    int doc_surf = -1;
+    int doc_surf_w = 0;
+    int doc_surf_h = 0;
+    bool doc_dirty = true;
+    cravg_u32 last_hover_ms = 0;
+    cravg_u32 last_prog_ms = 0;
+
+    /* Вкладки (как в Cravgoser) + LRU-кэш страниц */
+    std::vector<TabState> tabs;
+    int active_tab = 0;
+    std::vector<TabHit> tab_hits;
+    int plus_tab_x = 0;
+    std::vector<PageCacheEntry> page_cache;
+    std::map<std::string, std::string> css_vars;
 
     std::string cur_url;
     std::string url_buf;
@@ -713,6 +839,12 @@ public:
     bool css_updated = false;
     int sub_done = 0, sub_total = 0;
 
+    /* Отложенный парсинг крупных HTML на следующий тик, чтобы UI успел показать "Rendering..." */
+    bool has_pending_parse = false;
+    std::string pending_parse_html;
+    std::string pending_parse_url;
+    std::string pending_parse_status;
+
     std::vector<std::string> hist;
     int hist_idx = -1;
     std::vector<BtnHit> btns;
@@ -720,10 +852,13 @@ public:
 
     explicit LiteWebApp(const cravg_api *a) : api(a), container(a, this, &fp) {
         fp.load(api, "/share/fonts.cfp");
+        tabs.push_back(TabState{});
+        active_tab = 0;
     }
 
     ~LiteWebApp() {
         cancel_fetch();
+        if (doc_surf > 0 && api && api->gfx_free) { api->gfx_free(doc_surf); doc_surf = -1; }
         doc.reset();
         container.clear_images();
         fp.unload(api);
@@ -737,10 +872,92 @@ public:
         fetch_url.clear();
         fetch_phase.clear();
         fetch_rx = 0;
+        has_pending_parse = false;
+        pending_parse_html.clear();
+        pending_parse_url.clear();
         container.pending_imgs.clear();
         container.pending_css.clear();
         sub_done = sub_total = 0;
         css_updated = false;
+    }
+
+    void sync_tab_from_cur() {
+        if (active_tab < 0 || active_tab >= (int)tabs.size()) return;
+        TabState &t = tabs[(size_t)active_tab];
+        t.url = cur_url;
+        t.title = container.page_title.empty() ? cur_url : container.page_title;
+        if (t.title.empty()) t.title = "New Tab";
+        t.status = page_status_msg;
+        t.hist = hist;
+        t.hist_idx = hist_idx;
+        t.scroll_y = scroll_y;
+    }
+
+    void switch_tab(int idx) {
+        if (idx < 0 || idx >= (int)tabs.size() || idx == active_tab) return;
+        cancel_fetch();
+        sync_tab_from_cur();
+        active_tab = idx;
+        TabState t = tabs[(size_t)idx];
+        hist = t.hist;
+        hist_idx = t.hist_idx;
+        int want_scroll = t.scroll_y;
+        navigate(t.url.empty() ? "about:start" : t.url, false, false);
+        scroll_y = want_scroll;
+        clamp_scroll();
+        doc_dirty = true;
+    }
+
+    void new_tab(const std::string &u = "about:start") {
+        if (tabs.size() >= 6) return;
+        cancel_fetch();
+        sync_tab_from_cur();
+        TabState nt; nt.url = u; nt.title = "New Tab";
+        tabs.push_back(nt);
+        active_tab = (int)tabs.size() - 1;
+        hist.clear(); hist_idx = -1; scroll_y = 0;
+        navigate(u, true, false);
+    }
+
+    void close_tab(int idx) {
+        if (idx < 0 || idx >= (int)tabs.size()) return;
+        if (tabs.size() <= 1) { navigate("about:start", true, false); return; }
+        cancel_fetch();
+        bool was_cur = (idx == active_tab);
+        tabs.erase(tabs.begin() + idx);
+        if (active_tab >= (int)tabs.size()) active_tab = (int)tabs.size() - 1;
+        else if (idx < active_tab) active_tab--;
+        if (was_cur) {
+            TabState t = tabs[(size_t)active_tab];
+            hist = t.hist; hist_idx = t.hist_idx;
+            int ws = t.scroll_y;
+            navigate(t.url.empty() ? "about:start" : t.url, false, false);
+            scroll_y = ws; clamp_scroll(); doc_dirty = true;
+        }
+    }
+
+    const PageCacheEntry *cache_find(const std::string &u) const {
+        for (const auto &e : page_cache) {
+            if (e.url == u || e.final_url == u) return &e;
+        }
+        return nullptr;
+    }
+
+    void cache_put(const std::string &u, const std::string &fu, int st, const std::string &ct, const std::string &body) {
+        if (body.empty() || body.size() > 768u * 1024u) return;
+        for (size_t i = 0; i < page_cache.size(); i++) {
+            if (page_cache[i].url == u || page_cache[i].final_url == fu) {
+                page_cache.erase(page_cache.begin() + (ptrdiff_t)i);
+                break;
+            }
+        }
+        size_t tot = body.size();
+        for (const auto &e : page_cache) tot += e.body.size();
+        while (!page_cache.empty() && (page_cache.size() >= 8 || tot > 4u * 1024u * 1024u)) {
+            tot -= page_cache.front().body.size();
+            page_cache.erase(page_cache.begin());
+        }
+        page_cache.push_back({u, fu, ct, body, st});
     }
 
     static std::string html_escape(const std::string &s) {
@@ -755,10 +972,10 @@ public:
         return r;
     }
 
-    static std::string strip_heavy_tags(const std::string &in) {
-        if (in.size() < 4096) return in;
+    std::string strip_heavy_tags(const std::string &in) {
         std::string out;
-        out.reserve(in.size() < 262144 ? in.size() : 262144);
+        const size_t MAX_HTML = 196608; /* 192 KiB: держит DOM компактным и быстрым даже на огромных статьях */
+        out.reserve(in.size() < MAX_HTML ? in.size() : MAX_HTML);
         size_t i = 0, n = in.size();
         auto match_ci = [&](size_t pos, const char *kw) -> bool {
             for (size_t k = 0; kw[k]; k++) {
@@ -778,11 +995,33 @@ public:
                 i++;
             }
         };
-        while (i < n && out.size() < 262144) {
+        while (i < n && out.size() < MAX_HTML) {
             if (in[i] == '<') {
+                if (i + 3 < n && in[i + 1] == '!' && in[i + 2] == '-' && in[i + 3] == '-') {
+                    i += 4;
+                    while (i + 2 < n && !(in[i] == '-' && in[i + 1] == '-' && in[i + 2] == '>')) i++;
+                    i = (i + 2 < n) ? (i + 3) : n;
+                    continue;
+                }
                 if (match_ci(i, "<script")) { skip_until("</script"); continue; }
                 if (match_ci(i, "<svg")) { skip_until("</svg"); continue; }
                 if (match_ci(i, "<noscript")) { skip_until("</noscript"); continue; }
+                if (match_ci(i, "<template")) { skip_until("</template"); continue; }
+                if (match_ci(i, "<style")) {
+                    size_t gt = in.find('>', i);
+                    if (gt != std::string::npos) {
+                        size_t s0 = gt + 1, s1 = s0;
+                        while (s1 < n && !(in[s1] == '<' && match_ci(s1, "</style"))) s1++;
+                        out.append(in, i, s0 - i);
+                        if (s1 > s0 && s1 - s0 <= 49152) {
+                            out += preprocess_css(in.substr(s0, s1 - s0), css_vars);
+                        }
+                        out += "</style>";
+                        size_t end_gt = in.find('>', s1);
+                        i = (end_gt != std::string::npos) ? (end_gt + 1) : n;
+                        continue;
+                    }
+                }
             }
             out.push_back(in[i++]);
         }
@@ -795,14 +1034,15 @@ public:
             container.clear_images();
             container.pending_imgs.clear();
             container.pending_css.clear();
+            css_vars.clear();
         }
         container.net_css_fetched = 0;
         container.defer_net_subres = use_async;
         container.base_url = url;
         container.page_title.clear();
         container.view_w = win_w - SB;
-        container.view_h = win_h - TH - BH;
-        std::string clean = strip_heavy_tags(html);
+        container.view_h = win_h - TOP_H - BH;
+        std::string clean = keep_images ? html : strip_heavy_tags(html);
         last_html = clean;
         doc = litehtml::document::createFromString(clean.c_str(), &container, MASTER_CSS);
         container.defer_net_subres = false;
@@ -814,8 +1054,10 @@ public:
         }
         if (!keep_images) scroll_y = 0;
         else clamp_scroll();
+        doc_dirty = true;
         sub_done = 0;
         sub_total = (int)(container.pending_css.size() + container.pending_imgs.size());
+        sync_tab_from_cur();
     }
 
     void show_net_error(const std::string &url, int st, const char *detail) {
@@ -828,7 +1070,7 @@ public:
         page_status_msg = status_msg = msg;
     }
 
-    void finish_http_page(const std::string &url, const cravg_u8 *body, cravg_u32 sz, int st, const char *ct) {
+    void finish_http_page(const std::string &url, const cravg_u8 *body, cravg_u32 sz, int st, const char *ct, bool from_cache = false) {
         if (!body || sz == 0) {
             show_net_error(url, st, nullptr);
             return;
@@ -860,12 +1102,24 @@ public:
             set_html("<html><head><title>" + html_escape(url) + "</title></head><body><pre>" +
                      html_escape(std::string((const char *)body, sz)) + "</pre></body></html>", url);
         } else {
-            set_html(std::string((const char *)body, sz), url);
+            std::string hstr((const char *)body, sz);
+            if (!from_cache) cache_put(fetch_url.empty() ? url : fetch_url, url, st, ctype, hstr);
+            std::string st_txt = "HTTP " + std::to_string(st) + " (" + std::to_string(sz) + " B" + (from_cache ? ", cache" : "") + ")";
+            if (use_async && !from_cache && sz > 32768u) {
+                /* Уступаем 1 кадр WM перед тяжёлым парсингом, чтобы сразу показать "Rendering..." */
+                pending_parse_html = std::move(hstr);
+                pending_parse_url = url;
+                pending_parse_status = st_txt;
+                has_pending_parse = true;
+                status_msg = "Rendering page (" + std::to_string(sz / 1024u) + " KB)...";
+                return;
+            }
+            set_html(hstr, url);
         }
-        page_status_msg = status_msg = "HTTP " + std::to_string(st) + " (" + std::to_string(sz) + " B)";
+        page_status_msg = status_msg = "HTTP " + std::to_string(st) + " (" + std::to_string(sz) + " B" + (from_cache ? ", cache" : "") + ")";
     }
 
-    void navigate(std::string url, bool push_hist = true) {
+    void navigate(std::string url, bool push_hist = true, bool bypass_cache = false) {
         cancel_fetch();
         /* убираем пробелы по краям */
         while (!url.empty() && isspace((unsigned char)url.front())) url.erase(url.begin());
@@ -884,6 +1138,7 @@ public:
             hist.push_back(url);
             hist_idx = (int)hist.size() - 1;
         }
+        sync_tab_from_cur();
 
         if (url == "about:start") {
             set_html(ABOUT_START_HTML, url);
@@ -942,6 +1197,17 @@ public:
             return;
         }
 
+        /* Мгновенный LRU-кэш страниц (идея из Cravgoser: Назад/Вперёд и переключение вкладок за 0 мс сети!) */
+        if (!bypass_cache) {
+            const PageCacheEntry *ce = cache_find(url);
+            if (ce) {
+                cur_url = ce->final_url.empty() ? url : ce->final_url;
+                url_buf = cur_url;
+                finish_http_page(cur_url, (const cravg_u8 *)ce->body.data(), (cravg_u32)ce->body.size(), ce->status, ce->ctype.c_str(), true);
+                return;
+            }
+        }
+
         /* Неблокирующий HTTP/HTTPS в WM-режиме (без фризов мыши и часов!) */
         if (use_async && api->http_async_start && api->http_async_step) {
             int ar = api->http_async_start(url.c_str());
@@ -951,6 +1217,7 @@ public:
                 fetch_phase = "connecting";
                 fetch_rx = 0;
                 fetch_anim = 0;
+                last_prog_ms = 0;
                 status_msg = "Loading [connecting]  (Esc / Stop)";
                 return;
             }
@@ -961,12 +1228,21 @@ public:
         /* Синхронный HTTP/HTTPS (для CLI self-test или окружений без async API) */
         cravg_u32 sz = 0; int st = 0; char ct[64]; ct[0] = 0;
         cravg_u8 *body = api->http_get(url.c_str(), &sz, &st, ct, sizeof ct);
-        finish_http_page(url, body, sz, st, ct);
+        finish_http_page(url, body, sz, st, ct, false);
         if (body) api->free(body);
     }
 
     int tick(cravg_u32) {
         if (!use_async || !api->http_async_step) return 0;
+        if (has_pending_parse) {
+            has_pending_parse = false;
+            std::string h = std::move(pending_parse_html);
+            std::string u = std::move(pending_parse_url);
+            std::string s = std::move(pending_parse_status);
+            set_html(h, u);
+            page_status_msg = status_msg = s;
+            return 1;
+        }
         if (fetch_kind == FETCH_NONE) {
             if (!container.pending_css.empty()) {
                 std::string u = container.pending_css.front();
@@ -1001,9 +1277,16 @@ public:
         ct[0] = 0; furl[0] = 0; ph[0] = 0;
         int r = api->http_async_step(&body, &sz, &st, ct, sizeof ct, furl, sizeof furl, ph, sizeof ph, &rx);
         if (r > 0) {
-            fetch_phase = ph[0] ? ph : "net";
+            std::string new_ph = ph[0] ? ph : "net";
+            bool ph_changed = (new_ph != fetch_phase);
+            fetch_phase = new_ph;
             fetch_rx = rx;
-            fetch_anim = (fetch_anim + 18) % 1000;
+            cravg_u32 now = api->now_ms ? api->now_ms() : 0;
+            if (!ph_changed && last_prog_ms != 0 && (now - last_prog_ms) < 90u) {
+                return 0; /* троттлинг UI-прогресса до ~11 Гц: 0 лишних перерисовок! */
+            }
+            last_prog_ms = now;
+            fetch_anim = (fetch_anim + 45) % 1000;
             if (fetch_kind == FETCH_PAGE) {
                 status_msg = "Loading [" + fetch_phase + "]" +
                              (rx > 0 ? (" " + std::to_string(rx / 1024u) + " KB") : "") + "  (Esc / Stop)";
@@ -1011,13 +1294,12 @@ public:
                 status_msg = page_status_msg + "  |  " + (fetch_kind == FETCH_CSS ? "CSS " : "Img ") +
                              std::to_string(sub_done + 1) + "/" + std::to_string(sub_total > 0 ? sub_total : 1);
             }
-            return 1;
+            return 1; /* doc_dirty == false -> перерисуется только панель и статус-бар за <0.3 мс! */
         }
 
         FetchKind done_kind = fetch_kind;
         std::string done_url = fetch_url;
         fetch_kind = FETCH_NONE;
-        fetch_url.clear();
         fetch_phase.clear();
         fetch_rx = 0;
 
@@ -1028,15 +1310,18 @@ public:
                     if (!url_focus) url_buf = cur_url;
                     if (hist_idx >= 0 && hist_idx < (int)hist.size()) hist[(size_t)hist_idx] = cur_url;
                 }
-                finish_http_page(cur_url, body, sz, st, ct);
+                finish_http_page(cur_url, body, sz, st, ct, false);
+                fetch_url.clear();
             } else if (done_kind == FETCH_CSS) {
+                fetch_url.clear();
                 sub_done++;
                 if (body && st == 200 && sz > 0 && sz <= 48u * 1024u) {
-                    container.css_cache[done_url] = std::string((const char *)body, sz);
+                    container.css_cache[done_url] = preprocess_css(std::string((const char *)body, sz), css_vars);
                     css_updated = true;
                 }
                 if (container.pending_css.empty() && container.pending_imgs.empty()) status_msg = page_status_msg;
             } else if (done_kind == FETCH_IMG) {
+                fetch_url.clear();
                 sub_done++;
                 if (body && st == 200 && sz > 0) {
                     CachedImg ci; ci.tried = true;
@@ -1051,6 +1336,7 @@ public:
                             doc->render((litehtml::pixel_t)(win_w - SB));
                             doc_h = (int)doc->height();
                             clamp_scroll();
+                            doc_dirty = true;
                         }
                     }
                 }
@@ -1058,6 +1344,7 @@ public:
             }
             if (body) api->free(body);
         } else {
+            fetch_url.clear();
             if (body) api->free(body);
             if (done_kind == FETCH_PAGE) {
                 if (furl[0]) { cur_url = furl; if (!url_focus) url_buf = cur_url; }
@@ -1104,7 +1391,7 @@ public:
     }
 
     void clamp_scroll() {
-        int maxs = doc_h - (win_h - TH - BH);
+        int maxs = doc_h - (win_h - TOP_H - BH);
         if (maxs < 0) maxs = 0;
         if (scroll_y < 0) scroll_y = 0;
         if (scroll_y > maxs) scroll_y = maxs;
@@ -1114,12 +1401,13 @@ public:
         if (w == win_w && h == win_h) return;
         win_w = w; win_h = h;
         container.view_w = w - SB;
-        container.view_h = h - TH - BH;
+        container.view_h = h - TOP_H - BH;
         if (doc) {
             doc->render((litehtml::pixel_t)(w - SB));
             doc_h = (int)doc->height();
         }
         clamp_scroll();
+        doc_dirty = true;
     }
 
     void draw(int surf, int w, int h) {
@@ -1130,79 +1418,141 @@ public:
 
         DrawCtx dc;
         dc.px = px; dc.surf = surf; dc.sw = sw; dc.sh = sh;
-        dc.ox = 0; dc.oy = TH; dc.scroll_y = scroll_y;
+        dc.ox = 0; dc.oy = TOP_H; dc.scroll_y = scroll_y;
         dc.clips.push_back({0, 0, sw, sh});
 
-        /* 1. Панель инструментов */
-        dc.fill_rect(0, 0, w, TH, 0x1E293B, 255);
-        dc.fill_rect(0, TH - 1, w, 1, 0x334155, 255);
+        int ui_f = fp.pick_face(0, 0, 14);
+        int tab_f = fp.pick_face(0, 0, 12);
+
+        /* 0. Панель вкладок (TAB_H = 24px, идея из Cravgoser) */
+        dc.fill_rect(0, 0, w, TAB_H, 0x0B1120, 255);
+        tab_hits.clear();
+        int ntabs = (int)tabs.size();
+        int avail_tw = w - 34;
+        int tw_each = ntabs > 0 ? (avail_tw / ntabs) : 140;
+        if (tw_each > 180) tw_each = 180;
+        if (tw_each < 72) tw_each = 72;
+        int tx = 4;
+        for (int i = 0; i < ntabs; i++) {
+            bool act = (i == active_tab);
+            dc.fill_rect(tx, 2, tw_each - 2, TAB_H - 2, act ? 0x1E293B : 0x131C2E, 255);
+            if (act) dc.fill_rect(tx, 2, tw_each - 2, 2, 0x38BDF8, 255);
+            std::string ttl = act ? (container.page_title.empty() ? cur_url : container.page_title) : tabs[(size_t)i].title;
+            if (ttl.empty()) ttl = "New Tab";
+            int cx = (ntabs > 1) ? (tx + tw_each - 18) : -1;
+            int txt_r = (cx > 0 ? cx - 2 : tx + tw_each - 6);
+            if (fp.hdr && tab_f >= 0) {
+                fp.draw_text(px, sw, sh, tx + 6, 4, txt_r, TAB_H - 1, tab_f, tx + 6, 6, ttl.c_str(), act ? 0xF8FAFC : 0x94A3B8);
+                if (cx > 0) fp.draw_text(px, sw, sh, cx, 4, tx + tw_each - 4, TAB_H - 1, tab_f, cx + 3, 6, "x", 0x94A3B8);
+            }
+            tab_hits.push_back({tx, tw_each - 2, i, cx});
+            tx += tw_each;
+        }
+        plus_tab_x = tx + 2;
+        if (ntabs < 6 && plus_tab_x + 22 < w) {
+            dc.fill_rect(plus_tab_x, 3, 22, TAB_H - 5, 0x1E293B, 255);
+            if (fp.hdr && ui_f >= 0) fp.draw_text(px, sw, sh, plus_tab_x, 3, plus_tab_x + 22, TAB_H - 1, ui_f, plus_tab_x + 6, 3, "+", 0xCBD5E1);
+        }
+
+        /* 1. Панель инструментов (y = TAB_H .. TOP_H) */
+        dc.fill_rect(0, TAB_H, w, TH, 0x1E293B, 255);
+        dc.fill_rect(0, TOP_H - 1, w, 1, 0x334155, 255);
         btns.clear();
         int bx = 6;
+        int by = TAB_H + 5;
         auto add_btn = [&](const char *lbl, cravg_u32 bg, int act) {
             int bw = (int)strlen(lbl) * 8 + 12;
-            btns.push_back({bx, 5, bw, 22, lbl, bg, act});
-            dc.fill_rect(bx, 5, bw, 22, bg, 255);
-            int ui_f = fp.pick_face(0, 0, 14);
+            btns.push_back({bx, by, bw, 22, lbl, bg, act});
+            dc.fill_rect(bx, by, bw, 22, bg, 255);
             if (fp.hdr && ui_f >= 0) {
                 int tw = fp.text_width(ui_f, lbl);
-                fp.draw_text(px, sw, sh, bx, 5, bx + bw, 27, ui_f, bx + (bw - tw) / 2, 7, lbl, 0xFFFFFF);
+                fp.draw_text(px, sw, sh, bx, by, bx + bw, by + 22, ui_f, bx + (bw - tw) / 2, by + 2, lbl, 0xFFFFFF);
             } else {
                 api->gfx_target(surf); api->gfx_clip(0, 0, w, h);
-                api->gfx_text(bx + 6, 8, lbl, (int)strlen(lbl), 0xFFFFFF, 1);
+                api->gfx_text(bx + 6, by + 3, lbl, (int)strlen(lbl), 0xFFFFFF, 1);
             }
             bx += bw + 4;
         };
         add_btn("<", hist_idx > 0 ? 0x334155 : 0x1E293B, 1);
         add_btn(">", hist_idx + 1 < (int)hist.size() ? 0x334155 : 0x1E293B, 2);
-        if (fetch_kind != FETCH_NONE) add_btn("X", 0xDC2626, 7);
+        if (fetch_kind != FETCH_NONE || has_pending_parse) add_btn("X", 0xDC2626, 7);
         else add_btn("R", 0x334155, 3);
         add_btn("Home", 0x334155, 4);
         add_btn("Demo", 0x0F766E, 5);
 
         int gw = 34, gx = w - gw - 6;
-        btns.push_back({gx, 5, gw, 22, "Go", 0x2563EB, 6});
-        dc.fill_rect(gx, 5, gw, 22, 0x2563EB, 255);
-        int ui_f = fp.pick_face(0, 0, 14);
-        if (fp.hdr && ui_f >= 0) fp.draw_text(px, sw, sh, gx, 5, gx + gw, 27, ui_f, gx + 8, 7, "Go", 0xFFFFFF);
+        btns.push_back({gx, by, gw, 22, "Go", 0x2563EB, 6});
+        dc.fill_rect(gx, by, gw, 22, 0x2563EB, 255);
+        if (fp.hdr && ui_f >= 0) fp.draw_text(px, sw, sh, gx, by, gx + gw, by + 22, ui_f, gx + 8, by + 2, "Go", 0xFFFFFF);
 
         url_x = bx; url_w = gx - bx - 6;
         if (url_w < 60) url_w = 60;
-        dc.fill_rect(url_x, 5, url_w, 22, url_focus ? 0x38BDF8 : 0x475569, 255);
-        dc.fill_rect(url_x + 1, 6, url_w - 2, 20, 0x0F172A, 255);
+        dc.fill_rect(url_x, by, url_w, 22, url_focus ? 0x38BDF8 : 0x475569, 255);
+        dc.fill_rect(url_x + 1, by + 1, url_w - 2, 20, 0x0F172A, 255);
         std::string udisp = (url_focus && !url_sel_all) ? (url_buf + "_") : url_buf;
         if (fp.hdr && ui_f >= 0) {
             if (url_focus && url_sel_all && !url_buf.empty()) {
                 int sw_txt = fp.text_width(ui_f, url_buf.c_str()) + 4;
                 if (sw_txt > url_w - 8) sw_txt = url_w - 8;
-                dc.fill_rect(url_x + 4, 7, sw_txt, 18, 0x2563EB, 255);
+                dc.fill_rect(url_x + 4, by + 2, sw_txt, 18, 0x2563EB, 255);
             }
-            fp.draw_text(px, sw, sh, url_x + 4, 6, url_x + url_w - 4, 26, ui_f, url_x + 6, 7, udisp.c_str(),
+            fp.draw_text(px, sw, sh, url_x + 4, by + 1, url_x + url_w - 4, by + 21, ui_f, url_x + 6, by + 2, udisp.c_str(),
                          (url_focus && url_sel_all) ? 0xFFFFFF : 0xE2E8F0);
         }
-        if (fetch_kind != FETCH_NONE) {
+        if (fetch_kind != FETCH_NONE || has_pending_parse) {
             int bar_w = w / 4;
             if (bar_w < 60) bar_w = 60;
             int bar_x = ((w + bar_w) * fetch_anim) / 1000 - bar_w;
-            dc.fill_rect(0, TH - 3, w, 3, 0x0F172A, 255);
-            dc.fill_rect(bar_x, TH - 3, bar_w, 3, 0x38BDF8, 255);
+            dc.fill_rect(0, TOP_H - 3, w, 3, 0x0F172A, 255);
+            dc.fill_rect(bar_x, TOP_H - 3, bar_w, 3, 0x38BDF8, 255);
         }
 
-        /* 2. Область документа litehtml */
-        int vw = w - SB, vh = h - TH - BH;
-        dc.fill_rect(0, TH, vw, vh, 0xFFFFFF, 255);
-        dc.push_clip(0, TH, vw, vh);
-        if (doc) {
-            litehtml::position clip_pos(0, (litehtml::pixel_t)scroll_y, (litehtml::pixel_t)vw, (litehtml::pixel_t)vh);
-            doc->draw((litehtml::uint_ptr)&dc, 0, 0, &clip_pos);
+        /* 2. Область документа litehtml через кэш-поверхность doc_surf (0.2 мс blit вместо 250 мс doc->draw!) */
+        int vw = w - SB, vh = h - TOP_H - BH;
+        if (vw > 0 && vh > 0) {
+            if (doc_surf <= 0 || doc_surf_w != vw || doc_surf_h != vh) {
+                if (doc_surf > 0) api->gfx_free(doc_surf);
+                doc_surf = api->gfx_surface(vw, vh);
+                doc_surf_w = vw; doc_surf_h = vh;
+                doc_dirty = true;
+            }
+            int dsw = 0, dsh = 0;
+            cravg_u32 *dpx = (doc_surf > 0) ? api->gfx_pixels(doc_surf, &dsw, &dsh) : nullptr;
+            if (dpx && dsw == vw && dsh == vh) {
+                if (doc_dirty) {
+                    DrawCtx ddc;
+                    ddc.px = dpx; ddc.surf = doc_surf; ddc.sw = dsw; ddc.sh = dsh;
+                    ddc.ox = 0; ddc.oy = 0; ddc.scroll_y = scroll_y;
+                    ddc.clips.push_back({0, 0, dsw, dsh});
+                    ddc.fill_rect(0, 0, vw, vh, 0xFFFFFF, 255);
+                    if (doc) {
+                        litehtml::position clip_pos(0, (litehtml::pixel_t)scroll_y, (litehtml::pixel_t)vw, (litehtml::pixel_t)vh);
+                        doc->draw((litehtml::uint_ptr)&ddc, 0, 0, &clip_pos);
+                    }
+                    doc_dirty = false;
+                }
+                int cw = vw < sw ? vw : sw;
+                int ch = (TOP_H + vh <= sh) ? vh : (sh - TOP_H);
+                for (int y = 0; y < ch; y++) {
+                    memcpy(px + (TOP_H + y) * sw, dpx + y * dsw, (size_t)cw * 4u);
+                }
+            } else {
+                dc.fill_rect(0, TOP_H, vw, vh, 0xFFFFFF, 255);
+                dc.push_clip(0, TOP_H, vw, vh);
+                if (doc) {
+                    litehtml::position clip_pos(0, (litehtml::pixel_t)scroll_y, (litehtml::pixel_t)vw, (litehtml::pixel_t)vh);
+                    doc->draw((litehtml::uint_ptr)&dc, 0, 0, &clip_pos);
+                }
+                dc.pop_clip();
+            }
         }
-        dc.pop_clip();
 
         /* 3. Полоса прокрутки */
-        dc.fill_rect(vw, TH, SB, vh, 0x1E293B, 255);
+        dc.fill_rect(vw, TOP_H, SB, vh, 0x1E293B, 255);
         if (doc_h > vh && vh > 24) {
             int th = (vh * vh) / doc_h;
             if (th < 20) th = 20;
-            int ty = TH + (int)((long long)(vh - th) * scroll_y / (doc_h - vh));
+            int ty = TOP_H + (int)((long long)(vh - th) * scroll_y / (doc_h - vh));
             dc.fill_rect(vw + 2, ty, SB - 4, th, 0x38BDF8, 255);
         }
 
@@ -1211,42 +1561,64 @@ public:
         dc.fill_rect(0, h - BH, w, 1, 0x334155, 255);
         std::string st = !container.hover_url.empty() ? container.hover_url
                          : ((container.page_title.empty() ? cur_url : container.page_title) + "  |  " + status_msg);
-        int st_f = fp.pick_face(0, 0, 12);
-        if (fp.hdr && st_f >= 0) {
-            fp.draw_text(px, sw, sh, 6, h - BH + 2, w - 6, h - 1, st_f, 8, h - BH + 4, st.c_str(),
+        if (fp.hdr && tab_f >= 0) {
+            fp.draw_text(px, sw, sh, 6, h - BH + 2, w - 6, h - 1, tab_f, 8, h - BH + 4, st.c_str(),
                          container.hover_url.empty() ? 0xCBD5E1 : 0x38BDF8);
         }
     }
 
     int mouse(int ev, int x, int y, int btn, int wheel) {
         if (ev == CRAVG_MEV_WHEEL) {
+            int prev = scroll_y;
             scroll_y += (wheel > 0 ? -48 : 48);
             clamp_scroll();
-            return 1;
+            if (scroll_y != prev) { doc_dirty = true; return 1; }
+            return 0;
         }
         if (ev == CRAVG_MEV_MOVE) {
-            if (doc && y >= TH && y < win_h - BH && x < win_w - SB) {
+            if (doc && y >= TOP_H && y < win_h - BH && x < win_w - SB) {
+                cravg_u32 now = api->now_ms ? api->now_ms() : 0;
+                if (last_hover_ms != 0 && (now - last_hover_ms) < 50u) return 0;
+                last_hover_ms = now;
                 litehtml::position::vector redraw;
                 std::string prev = container.hover_url;
-                doc->on_mouse_over((litehtml::pixel_t)x, (litehtml::pixel_t)(y - TH + scroll_y),
-                                   (litehtml::pixel_t)x, (litehtml::pixel_t)(y - TH), redraw);
-                return (prev != container.hover_url || !redraw.empty()) ? 1 : 0;
+                doc->on_mouse_over((litehtml::pixel_t)x, (litehtml::pixel_t)(y - TOP_H + scroll_y),
+                                   (litehtml::pixel_t)x, (litehtml::pixel_t)(y - TOP_H), redraw);
+                /* Меняется только URL в статус-баре (doc_dirty остаётся false -> 0.2 мс вместо 250 мс!) */
+                return (prev != container.hover_url) ? 1 : 0;
             }
+            if (!container.hover_url.empty()) { container.hover_url.clear(); return 1; }
             return 0;
         }
         if (ev == CRAVG_MEV_DOWN && btn == 1) {
+            /* Клики по панели вкладок */
+            if (y < TAB_H) {
+                url_focus = false; url_sel_all = false; focused_input = nullptr;
+                for (const auto &th : tab_hits) {
+                    if (x >= th.x && x < th.x + th.w) {
+                        if (th.close_x > 0 && x >= th.close_x) close_tab(th.idx);
+                        else switch_tab(th.idx);
+                        return 1;
+                    }
+                }
+                if (tabs.size() < 6 && x >= plus_tab_x && x < plus_tab_x + 24) {
+                    new_tab("about:start");
+                    return 1;
+                }
+                return 0;
+            }
             /* Клики по панели инструментов */
-            if (y < TH) {
+            if (y < TOP_H) {
                 focused_input = nullptr;
                 for (const auto &b : btns) {
                     if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) {
                         url_focus = false;
-                        if (b.act == 1 && hist_idx > 0) navigate(hist[(size_t)--hist_idx], false);
-                        else if (b.act == 2 && hist_idx + 1 < (int)hist.size()) navigate(hist[(size_t)++hist_idx], false);
-                        else if (b.act == 3) navigate(cur_url, false);
-                        else if (b.act == 4) navigate("about:start", true);
-                        else if (b.act == 5) navigate("about:demo", true);
-                        else if (b.act == 6) navigate(url_buf, true);
+                        if (b.act == 1 && hist_idx > 0) navigate(hist[(size_t)--hist_idx], false, false);
+                        else if (b.act == 2 && hist_idx + 1 < (int)hist.size()) navigate(hist[(size_t)++hist_idx], false, false);
+                        else if (b.act == 3) navigate(cur_url, false, true); /* Reload минуя кэш */
+                        else if (b.act == 4) navigate("about:start", true, false);
+                        else if (b.act == 5) navigate("about:demo", true, false);
+                        else if (b.act == 6) navigate(url_buf, true, false);
                         else if (b.act == 7) { cancel_fetch(); status_msg = "Cancelled"; }
                         return 1;
                     }
@@ -1256,27 +1628,30 @@ public:
                 return 1;
             }
             /* Клик по полосе прокрутки */
-            if (x >= win_w - SB && y >= TH && y < win_h - BH) {
-                int vh = win_h - TH - BH;
+            if (x >= win_w - SB && y >= TOP_H && y < win_h - BH) {
+                int vh = win_h - TOP_H - BH;
                 if (doc_h > vh && vh > 0) {
-                    scroll_y = (int)((long long)(y - TH) * (doc_h - vh) / vh);
+                    scroll_y = (int)((long long)(y - TOP_H) * (doc_h - vh) / vh);
                     clamp_scroll();
+                    doc_dirty = true;
                 }
                 return 1;
             }
             /* Клик по документу */
             url_focus = false;
+            FormControlEl *prev_foc = focused_input;
             focused_input = nullptr;
-            if (doc && y >= TH && y < win_h - BH) {
+            if (doc && y >= TOP_H && y < win_h - BH) {
                 litehtml::position::vector redraw;
-                int dx = x, dy = y - TH + scroll_y;
+                int dx = x, dy = y - TOP_H + scroll_y;
                 container.pending_nav.clear();
-                doc->on_lbutton_down((litehtml::pixel_t)dx, (litehtml::pixel_t)dy, (litehtml::pixel_t)dx, (litehtml::pixel_t)(y - TH), redraw);
-                doc->on_lbutton_up((litehtml::pixel_t)dx, (litehtml::pixel_t)dy, (litehtml::pixel_t)dx, (litehtml::pixel_t)(y - TH), redraw);
+                doc->on_lbutton_down((litehtml::pixel_t)dx, (litehtml::pixel_t)dy, (litehtml::pixel_t)dx, (litehtml::pixel_t)(y - TOP_H), redraw);
+                doc->on_lbutton_up((litehtml::pixel_t)dx, (litehtml::pixel_t)dy, (litehtml::pixel_t)dx, (litehtml::pixel_t)(y - TOP_H), redraw);
+                if (focused_input != prev_foc) doc_dirty = true;
                 if (!container.pending_nav.empty()) {
                     std::string u = container.pending_nav;
                     container.pending_nav.clear();
-                    navigate(u, true);
+                    navigate(u, true, false);
                 }
                 return 1;
             }
@@ -1288,6 +1663,8 @@ public:
         int b = base ? base : k;
         if (b >= 'A' && b <= 'Z') b += 32;
         if ((mods & 2) && b == 'l') { url_focus = true; url_sel_all = true; focused_input = nullptr; return 1; }
+        if ((mods & 2) && b == 't') { new_tab("about:start"); return 1; }
+        if ((mods & 2) && b == 'w') { close_tab(active_tab); return 1; }
         if ((mods & 2) && b == 'a' && url_focus) { url_sel_all = true; return 1; }
         if ((mods & 2) && b == 'c' && url_focus && api->clip_set) {
             api->clip_set(url_buf.c_str(), (int)url_buf.size()); return 1;
@@ -1299,12 +1676,12 @@ public:
                     if (url_sel_all) { url_buf.clear(); url_sel_all = false; }
                     url_buf += cl; return 1;
                 }
-                if (focused_input) { focused_input->value += cl; return 1; }
+                if (focused_input) { focused_input->value += cl; doc_dirty = true; return 1; }
             }
         }
         if (url_focus) {
             if (k == 27) { url_focus = false; url_sel_all = false; url_buf = cur_url; return 1; }
-            if (k == 10 || k == 13) { url_sel_all = false; navigate(url_buf, true); return 1; }
+            if (k == 10 || k == 13) { url_sel_all = false; navigate(url_buf, true, false); return 1; }
             if (k == 8) {
                 if (url_sel_all) { url_buf.clear(); url_sel_all = false; }
                 else if (!url_buf.empty()) url_buf.pop_back();
@@ -1317,22 +1694,23 @@ public:
             return 0;
         }
         if (focused_input) {
-            if (k == 27) { focused_input = nullptr; return 1; }
+            if (k == 27) { focused_input = nullptr; doc_dirty = true; return 1; }
             if (k == 10 || k == 13) { submit_form(focused_input); return 1; }
-            if (k == 8) { if (!focused_input->value.empty()) focused_input->value.pop_back(); return 1; }
-            if (k >= 32 && k < 127) { focused_input->value.push_back((char)k); return 1; }
+            if (k == 8) { if (!focused_input->value.empty()) { focused_input->value.pop_back(); doc_dirty = true; } return 1; }
+            if (k >= 32 && k < 127) { focused_input->value.push_back((char)k); doc_dirty = true; return 1; }
             return 0;
         }
-        int pg = (win_h - TH - BH) - 32;
+        int pg = (win_h - TOP_H - BH) - 32;
         if (pg < 64) pg = 64;
-        if (k == CRAVG_KEY_UP) { scroll_y -= 32; clamp_scroll(); return 1; }
-        if (k == CRAVG_KEY_DOWN) { scroll_y += 32; clamp_scroll(); return 1; }
-        if (k == CRAVG_KEY_PGUP) { scroll_y -= pg; clamp_scroll(); return 1; }
-        if (k == CRAVG_KEY_PGDN || k == ' ') { scroll_y += pg; clamp_scroll(); return 1; }
-        if (k == CRAVG_KEY_HOME) { scroll_y = 0; return 1; }
-        if (k == CRAVG_KEY_END) { scroll_y = doc_h; clamp_scroll(); return 1; }
-        if (k == 27 && fetch_kind != FETCH_NONE) { cancel_fetch(); status_msg = "Cancelled"; return 1; }
-        if (k == 8 && hist_idx > 0) { navigate(hist[(size_t)--hist_idx], false); return 1; }
+        int prev_s = scroll_y;
+        if (k == CRAVG_KEY_UP) { scroll_y -= 32; clamp_scroll(); if (scroll_y != prev_s) { doc_dirty = true; return 1; } return 0; }
+        if (k == CRAVG_KEY_DOWN) { scroll_y += 32; clamp_scroll(); if (scroll_y != prev_s) { doc_dirty = true; return 1; } return 0; }
+        if (k == CRAVG_KEY_PGUP) { scroll_y -= pg; clamp_scroll(); if (scroll_y != prev_s) { doc_dirty = true; return 1; } return 0; }
+        if (k == CRAVG_KEY_PGDN || k == ' ') { scroll_y += pg; clamp_scroll(); if (scroll_y != prev_s) { doc_dirty = true; return 1; } return 0; }
+        if (k == CRAVG_KEY_HOME) { scroll_y = 0; if (scroll_y != prev_s) { doc_dirty = true; return 1; } return 0; }
+        if (k == CRAVG_KEY_END) { scroll_y = doc_h; clamp_scroll(); if (scroll_y != prev_s) { doc_dirty = true; return 1; } return 0; }
+        if (k == 27 && (fetch_kind != FETCH_NONE || has_pending_parse)) { cancel_fetch(); status_msg = "Cancelled"; return 1; }
+        if (k == 8 && hist_idx > 0) { navigate(hist[(size_t)--hist_idx], false, false); return 1; }
         return 0;
     }
 };

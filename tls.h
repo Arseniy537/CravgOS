@@ -269,9 +269,11 @@ static int tls_send(const u8 *d, int len) {
     }
     return 0;
 }
-/* разбирает все полные записи из сырого потока; расшифрованные данные добавляются в tls_plain */
-static void tls_process(void) {
+/* разбирает полные записи из сырого потока (max_recs > 0 ограничивает число записей за шаг, чтобы не фризить WM) */
+static void tls_process_n(int max_recs) {
+    int done = 0;
     for (;;) {
+        if (max_recs > 0 && done >= max_recs) return;
         int type, plen; const u8 *pl;
         int r = tls_peek_record(&type, &pl, &plen);
         if (r < 0) { tls_err = TLSE_PROTOCOL; tls_closed = 1; return; }
@@ -285,14 +287,17 @@ static void tls_process(void) {
             for (int i = 0; i < c; i++) tls_plain[tls_plen + i] = tls_rec[i];
             tls_plen += c;
             if (c < olen) tls_poverflow = 1;
+            done++;
         } else if (type == 21) {
             int olen = plen; const u8 *ap = pl;
             if (tls_up && plen >= 24) { if (tls_decrypt(21, pl, plen, &olen) == 0) ap = tls_rec; else { tls_rpos += 5 + plen; tls_closed = 1; return; } }
             if (olen >= 2) { tls_alert = ap[1]; tls_closed = 1; }
+            done++;
         }                                                      /* прочее после handshake игнорируем */
         tls_rpos += 5 + plen;
     }
 }
+static void tls_process(void) { tls_process_n(0); }
 static void tls_close_notify(void) {
     static const u8 a[2] = {1, 0};
     if (tls_up && !tls_closed) tls_send_enc_rec(21, a, 2);

@@ -785,7 +785,7 @@ static int http_async_step(void) {
 #ifdef HTTP_TLS
             if (ha.https) {
                 tls_rlen = tcp_blen;
-                tls_process();
+                tls_process_n(2);
                 if (tls_rpos > 0) {
                     int rem = tcp_blen - tls_rpos;
                     if (rem < 0) rem = 0;

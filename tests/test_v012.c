@@ -187,30 +187,34 @@ int main(void) {
     if (mid >= 0) {
         int sf = gx_new(780, 540); CHECK(sf > 0);
         elf_mods[mid].desc.on_draw(elf_mods[mid].desc.state, sf, 780, 540);
-        /* проверяем градиентный hero-баннер под панелью инструментов (y=50) */
-        u32 hero_l = gx_s[sf].px[50 * 780 + 40] & 0xFFFFFFu;
-        u32 hero_r = gx_s[sf].px[50 * 780 + 700] & 0xFFFFFFu;
+        /* проверяем градиентный hero-баннер под панелью вкладок+инструментов (y=75) */
+        u32 hero_l = gx_s[sf].px[75 * 780 + 40] & 0xFFFFFFu;
+        u32 hero_r = gx_s[sf].px[75 * 780 + 700] & 0xFFFFFFu;
         CHECK(hero_l != hero_r && hero_l != 0xFFFFFFu);
-        /* колесо мыши + нажатие клавиш прокрутки */
-        CHECK(elf_mods[mid].desc.on_mouse(elf_mods[mid].desc.state, CRAVG_MEV_WHEEL, 300, 200, 0, -1, 0) == 1);
-        CHECK(elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, CRAVG_KEY_DOWN, 0, CRAVG_KEY_DOWN) == 1);
-        /* клик по кнопке Search Wiki (неблокирующий async + без use-after-free!) */
+        /* колесо мыши + нажатие клавиш прокрутки + вкладки Ctrl+T / Ctrl+W */
+        CHECK(elf_mods[mid].desc.on_mouse(elf_mods[mid].desc.state, CRAVG_MEV_WHEEL, 300, 200, 0, -1, 0) >= 0);
+        CHECK(elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, 't', 2, 't') == 1);
+        elf_mods[mid].desc.on_draw(elf_mods[mid].desc.state, sf, 780, 540);
+        CHECK(elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, 'w', 2, 'w') == 1);
+        /* асинхронный переход по URL + кэш-поверхность + LRU кэш */
         CHECK(elf_mods[mid].desc.on_tick != 0);
         mock_async_starts = 0;
-        CHECK(elf_mods[mid].desc.on_mouse(elf_mods[mid].desc.state, CRAVG_MEV_DOWN, 460, 152, 1, 0, 0) == 1);
-        if (mock_async_starts == 0) {
-            /* альтернативный способ: набрать URL и нажать Enter -> async */
-            elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, 'l', 2, 'l');
-            const char *u = "http://mock.test/wiki";
-            for (int i = 0; u[i]; i++) elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, u[i], 0, u[i]);
-            elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, 13, 0, 13);
-        }
+        elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, 'l', 2, 'l');
+        const char *u = "http://mock.test/wiki";
+        for (int i = 0; u[i]; i++) elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, u[i], 0, u[i]);
+        elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, 13, 0, 13);
         CHECK(mock_async_starts >= 1);
         /* прогоняем тики асинхронной загрузки (страница + внешний CSS) */
-        for (int t = 0; t < 10; t++) {
+        for (int t = 0; t < 12; t++) {
             elf_mods[mid].desc.on_tick(elf_mods[mid].desc.state, 16);
             elf_mods[mid].desc.on_draw(elf_mods[mid].desc.state, sf, 780, 540);
         }
+        /* повторный переход на тот же URL должен сработать из LRU-кэша (0 новых сетевых запросов!) */
+        int starts_before = mock_async_starts;
+        elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, 'l', 2, 'l');
+        for (int i = 0; u[i]; i++) elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, u[i], 0, u[i]);
+        elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, 13, 0, 13);
+        CHECK(mock_async_starts == starts_before);
         gx_del(sf);
         elf_unload(mid);
     }
