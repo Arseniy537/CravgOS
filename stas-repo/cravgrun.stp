@@ -1,5 +1,5 @@
 --stas-bundle
-@@ cravgrun 3914
+@@ cravgrun 4032
 --lua
 --needs cravgwm
 --members 
@@ -22,8 +22,9 @@ function M.new(W, args)
     end
   else
     local seen = {}
-    for _, e in ipairs({{"Terminal", "cravgterm"}, {"Web", "cravgweb"}, {"Play", "cravgplay"}, {"Installer", "cravginst"}, {"Files", "cravgfm"}, {"Editor", "cravgedit"}, {"Paint", "cravgpaint"}, {"TaskMgr", "cravgtask"}, {"Settings", "cravgconf"}}) do
-      if fs.exists("/apps/" .. e[2]) then c.ent[#c.ent + 1] = {name = e[1], cmd = e[2]} seen[e[2]] = true end
+    for _, e in ipairs({{"Terminal", "cravgterm"}, {"Web", "cravgweb"}, {"Native Demo", "cravgnative /bin/demo.elf"}, {"Play", "cravgplay"}, {"Installer", "cravginst"}, {"Files", "cravgfm"}, {"Editor", "cravgedit"}, {"Paint", "cravgpaint"}, {"TaskMgr", "cravgtask"}, {"Settings", "cravgconf"}}) do
+      local bin = e[2]:sub(1, (e[2]:find(" ", 1, true) or #e[2] + 1) - 1)
+      if fs.exists("/apps/" .. bin) then c.ent[#c.ent + 1] = {name = e[1], cmd = e[2]} seen[bin] = true end
     end
     for _, f in ipairs(fs.list("/apps") or {}) do
       if f:sub(1, 5) == "cravg" and f:sub(-1) ~= "/" and not seen[f] then c.ent[#c.ent + 1] = {name = f, cmd = f} end

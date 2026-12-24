@@ -224,7 +224,7 @@ int main(void) {
     {
         fs_init();
         sh("stas repo offline");
-        sh("stas update"); CHECK(HAS("Index updated: 31 packages"));
+        sh("stas update"); CHECK(HAS("Index updated: 32 packages"));
         sh("stas install cravgtask"); CHECK(HAS("Installed cravgtask") && HAS("sha256 ok"));
         CHECK(stas_node("cravgtask") >= 0 && stas_node("ctk-ui") >= 0);
         sh("stas install cravgplay"); CHECK(HAS("Installed cravgplay") && HAS("sha256 ok"));

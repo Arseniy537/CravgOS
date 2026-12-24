@@ -26,7 +26,8 @@ enum { G_INIT = C_EXT, G_CLOSE, G_SIZE, G_SIZEOF, G_MEM, G_SURF, G_FREE, G_TARGE
        W_OPEN, W_LINE, W_LINK, W_START, W_STEP, W_STOP, W_IMAGES,
        W_DL_INFO, W_DL_SAVE, W_DL_INSTALL, W_DL_SAVE_IMG, W_DL_PLAY,
        A_INFO, A_TONE, A_PLAY, A_DEMO, A_STOP, A_PAUSE, A_VOL, A_SEEK, A_STEP, A_CVA_INFO, A_CVA_FRAME,
-       S_DISKS, S_MOUNTS, S_MKFS, S_MOUNT, S_UMOUNT, S_INST_PKG, S_SET_CONF, S_REBOOT };
+       S_DISKS, S_MOUNTS, S_MKFS, S_MOUNT, S_UMOUNT, S_INST_PKG, S_SET_CONF, S_REBOOT,
+       N_LIST, N_OPEN, N_DRAW, N_TICK, N_KEY, N_MOUSE, N_RESIZE, N_CLOSE, O_HEAP };
 
 /* среда: ядро (или тест) определяет эти функции до подключения файла */
 #ifndef PERF_SERIAL_PUTS
@@ -270,6 +271,17 @@ static int lua_web_abort(void) {
 }
 #endif
 static int cfn_gfx_rgb(struct lval *a, int n, int i, u32 *out) { lint v; if (!arg_i(a, n, i, &v)) return 0; *out = (u32)v & 0xFFFFFF; return 1; }
+#ifdef LUA_NATIVE
+struct lua_iso_ctx { struct ltab *t; int idx; };
+static void lua_iso_list_cb(const char *nm, u32 sz, int isd, void *ctx) {
+    struct lua_iso_ctx *ic = (struct lua_iso_ctx *)ctx;
+    struct ltab *it = lnewtab();
+    lsetfield(it, "name", lcstr_v(nm));
+    lsetfield(it, "size", lint_v((lint)sz));
+    lsetfield(it, "dir", lbool_v(isd));
+    lrawset(ic->t, lint_v(++ic->idx), ltab_v(it));
+}
+#endif
 static int lua_ext(int id, struct lval *a, int n) {
     lint x, y, w, h, r, v;
     u32 c, c2;
@@ -673,6 +685,97 @@ static int lua_ext(int id, struct lval *a, int n) {
         return ret1(lbool_v(0));
     }
 #endif
+#ifdef LUA_NATIVE
+    if (id == N_LIST) {
+        const char *dp = "/bin"; u32 dl = 4;
+        if (n > 0 && a[0].t != LT_NIL && !arg_s(a, n, 0, &dp, &dl)) return 0;
+        struct ltab *t = lnewtab();
+        struct lua_iso_ctx ic = { t, 0 };
+        iso_list(dp, lua_iso_list_cb, &ic);
+        return ret1(ltab_v(t));
+    }
+    if (id == N_OPEN) {
+        const char *p, *ar = ""; u32 pl, al = 0;
+        if (!arg_s(a, n, 0, &p, &pl)) return 0;
+        if (n > 1 && a[1].t != LT_NIL && !arg_s(a, n, 1, &ar, &al)) return 0;
+        char err[96]; err[0] = 0;
+        int mid = elf_open_wm(p, ar, &cravg_kernel_api, err, (int)sizeof err);
+        if (mid < 0) { L.rv[0] = LNIL; L.rv[1] = lcstr_v(err[0] ? err : "elf_open_wm failed"); return 2; }
+        struct elf_mod *m = &elf_mods[mid];
+        struct ltab *t = lnewtab();
+        lsetfield(t, "id", lint_v(mid));
+        lsetfield(t, "title", lcstr_v(m->desc.title[0] ? m->desc.title : m->path));
+        lsetfield(t, "class", lcstr_v(m->desc.class_name[0] ? m->desc.class_name : "cravgnative"));
+        lsetfield(t, "w", lint_v(m->desc.init_w > 0 ? m->desc.init_w : 480));
+        lsetfield(t, "h", lint_v(m->desc.init_h > 0 ? m->desc.init_h : 320));
+        lsetfield(t, "minw", lint_v(m->desc.min_w > 0 ? m->desc.min_w : 200));
+        lsetfield(t, "minh", lint_v(m->desc.min_h > 0 ? m->desc.min_h : 120));
+        return ret1(ltab_v(t));
+    }
+    if (id == N_DRAW) {
+        lint mid, sf, dw, dh;
+        if (!arg_i(a, n, 0, &mid) || !arg_i(a, n, 1, &sf) || !arg_i(a, n, 2, &dw) || !arg_i(a, n, 3, &dh)) return 0;
+        if (mid >= 0 && mid < ELF_MAX_MODS && elf_mods[mid].active && elf_mods[mid].is_wm && elf_mods[mid].desc.on_draw) {
+            elf_mods[mid].desc.on_draw(elf_mods[mid].desc.state, (int)sf, (int)dw, (int)dh);
+            gx_target((int)sf); gx_clip(0, 0, (int)dw, (int)dh);
+        }
+        return 0;
+    }
+    if (id == N_TICK) {
+        lint mid, dt;
+        if (!arg_i(a, n, 0, &mid)) return 0;
+        dt = arg_io(a, n, 1, 16); if (L.err) return 0;
+        int chg = 0;
+        if (mid >= 0 && mid < ELF_MAX_MODS && elf_mods[mid].active && elf_mods[mid].is_wm && elf_mods[mid].desc.on_tick)
+            chg = elf_mods[mid].desc.on_tick(elf_mods[mid].desc.state, (u32)(dt > 0 ? dt : 0));
+        return ret1(lbool_v(chg != 0));
+    }
+    if (id == N_KEY) {
+        lint mid, k, md, bs;
+        if (!arg_i(a, n, 0, &mid) || !arg_i(a, n, 1, &k)) return 0;
+        md = arg_io(a, n, 2, 0); bs = arg_io(a, n, 3, k); if (L.err) return 0;
+        int chg = 0;
+        if (mid >= 0 && mid < ELF_MAX_MODS && elf_mods[mid].active && elf_mods[mid].is_wm && elf_mods[mid].desc.on_key)
+            chg = elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, (int)k, (int)md, (int)bs);
+        return ret1(lbool_v(chg != 0));
+    }
+    if (id == N_MOUSE) {
+        lint mid, mx, my, bt, wh, md; const char *et; u32 el;
+        if (!arg_i(a, n, 0, &mid) || !arg_s(a, n, 1, &et, &el) || !arg_i(a, n, 2, &mx) || !arg_i(a, n, 3, &my)) return 0;
+        bt = arg_io(a, n, 4, 0); wh = arg_io(a, n, 5, 0); md = arg_io(a, n, 6, 0); if (L.err) return 0;
+        int ev = CRAVG_MEV_MOVE;
+        if (et[0] == 'd') ev = CRAVG_MEV_DOWN;
+        else if (et[0] == 'u') ev = CRAVG_MEV_UP;
+        else if (et[0] == 'w') ev = CRAVG_MEV_WHEEL;
+        int chg = 0;
+        if (mid >= 0 && mid < ELF_MAX_MODS && elf_mods[mid].active && elf_mods[mid].is_wm && elf_mods[mid].desc.on_mouse)
+            chg = elf_mods[mid].desc.on_mouse(elf_mods[mid].desc.state, ev, (int)mx, (int)my, (int)bt, (int)wh, (int)md);
+        return ret1(lbool_v(chg != 0));
+    }
+    if (id == N_RESIZE) {
+        lint mid, rw, rh;
+        if (!arg_i(a, n, 0, &mid) || !arg_i(a, n, 1, &rw) || !arg_i(a, n, 2, &rh)) return 0;
+        if (mid >= 0 && mid < ELF_MAX_MODS && elf_mods[mid].active && elf_mods[mid].is_wm && elf_mods[mid].desc.on_resize)
+            elf_mods[mid].desc.on_resize(elf_mods[mid].desc.state, (int)rw, (int)rh);
+        return 0;
+    }
+    if (id == N_CLOSE) {
+        lint mid; if (!arg_i(a, n, 0, &mid)) return 0;
+        elf_unload((int)mid);
+        return 0;
+    }
+    if (id == O_HEAP) {
+        u64 u = 0, fr = 0, tot = 0; u32 blk = 0;
+        kheap_stats(&u, &fr, &tot, &blk);
+        struct ltab *t = lnewtab();
+        lsetfield(t, "used", lint_v((lint)(u / 1024u)));
+        lsetfield(t, "free", lint_v((lint)(fr / 1024u)));
+        lsetfield(t, "total", lint_v((lint)(tot / 1024u)));
+        lsetfield(t, "blocks", lint_v((lint)blk));
+        lsetfield(t, "mods", lint_v((lint)elf_active_count()));
+        return ret1(ltab_v(t));
+    }
+#endif
     if (id == G_INIT) {
         if (!gx_ok) { L.rv[0] = LNIL; L.rv[1] = lcstr_v("no pixel mode (boot with wmboot)"); return 2; }
         GX_MOUSE_INIT();
@@ -825,6 +928,11 @@ static void lua_ext_init(void) {
 #ifdef LUA_STORAGE
         {"os","disks",S_DISKS},{"os","mounts",S_MOUNTS},{"os","mkfs",S_MKFS},{"os","mount",S_MOUNT},
         {"os","umount",S_UMOUNT},{"os","install_pkg",S_INST_PKG},{"os","apply_install",S_SET_CONF},{"os","reboot",S_REBOOT},
+#endif
+#ifdef LUA_NATIVE
+        {"native","list",N_LIST},{"native","open",N_OPEN},{"native","draw",N_DRAW},{"native","tick",N_TICK},
+        {"native","key",N_KEY},{"native","mouse",N_MOUSE},{"native","resize",N_RESIZE},{"native","close",N_CLOSE},
+        {"os","heap",O_HEAP},
 #endif
     };
     for (unsigned i = 0; i < sizeof xr / sizeof xr[0]; i++) lua_regfn(xr[i].lib, xr[i].name, xr[i].id);

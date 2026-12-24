@@ -1,17 +1,24 @@
-# Cravgos (CravOS) v0.10.0 (x86_64)
+# Cravgos (CravOS) v0.11.0 (x86_64)
 
-**Cravgos** — учебная автономная 64-битная операционная система (**x86_64 / AMD64 Long Mode**), написанная на freestanding Си и ассемблере без использования стандартной библиотеки (`libc`) и сторонних зависимостей.
+**Cravgos** — учебная автономная 64-битная операционная система (**x86_64 / AMD64 Long Mode**), написанная на freestanding Си/C++ и ассемблере без использования стандартной библиотеки (`libc`) и сторонних зависимостей.
 
-ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), настраивает 4-уровневую страничную адресацию (PML4 Huge Pages 2 МБ) и переходит в 64-битный режим Long Mode (IA-32e).
+ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), настраивает 4-уровневую страничную адресацию (PML4 Huge Pages 2 МБ), включает SSE/SSE2 и загружает нативные релоцируемые ELF64-приложения прямо с ISO9660.
 
 > Документация проекта разделена по тематическим файлам:
-> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (начиная с версии `0.7.0` до `0.10.0`)
-> - **Архитектура системы**: [`ARCHITECTURE.md`](ARCHITECTURE.md) (карта памяти, подсистемы, формат CravgFS v2, аудио `CVA1`, загрузчик и `cravgwm`)
+> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.11.0`)
+> - **Архитектура системы**: [`ARCHITECTURE.md`](ARCHITECTURE.md) (карта памяти, `kheap`, ISO9660, ELF64 ABI v1, CravgFS v2, аудио `CVA1` и `cravgwm`)
 > - **Версия системы**: единый источник истины в [`VERSION`](VERSION) и [`version.h`](version.h) (`CRAVGOS_VERSION` в Си и Lua)
 
 ---
 
-## Что нового в версии 0.10.0
+## Что нового в версии 0.11.0
+
+1. **Платформа нативных C/C++ ELF64-приложений (подготовка к браузеру `litehtml` в 0.12.0)**:
+   - Включён **SSE/SSE2** (`cpu_enable_sse`) для поддержки `float`/`double` и C++-кода.
+   - Добавлена динамическая куча **`kheap`** (`8–48 МиБ` в верхней ОЗУ, `kmalloc`/`calloc`/`realloc`/`free`/`kmalloc_aligned`) и команда `heap`.
+   - Добавлен драйвер **ATAPI CD-ROM** + парсер **ISO9660** (`iso9660.h`) и упаковка каталога `--tree iso_root` в `mkiso.py` — теперь файлы и бинарники любого размера (> 8 КБ) читаются прямо с ISO (`isols`, `isocat`).
+   - Реализован загрузчик релоцируемых **ELF64** (`elf.h`, `ET_DYN` с `R_X86_64_RELATIVE`), единый системный **ABI v1** (`cravg_abi.h`), кроссплатформенный упаковщик `tools/mkelf.py` и минимальный C++ SDK (`sdk/cravg_sdk.h`, `sdk/cravg_rt.cpp`).
+   - Добавлены нативные C++ ELF64-приложения `/bin/demo.elf` (`apps/cravgdemo.cpp`) и `/bin/hello.elf` (`apps/hello.cpp`), консольная команда `exec` и оконный хост `cravgnative` в `cravgwm` (`demo`, `hello`, `native`).
 
 1. **Модульная архитектура, единая версия и отдельный `CHANGELOG.md`**:
    - Версия `0.10.0` задана централизованно в `VERSION` и `version.h` (`CRAVGOS_VERSION`, глобальная переменная `cravgos_version`, Lua-глобал `CRAVGOS_VERSION` и `os.version()`).

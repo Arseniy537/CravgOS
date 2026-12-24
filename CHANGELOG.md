@@ -5,6 +5,21 @@
 
 ---
 
+## [0.11.0] — 2026-12-24
+
+### Платформа нативных C/C++ ELF64-приложений (подготовка к браузеру `litehtml` 0.12.0)
+- **Включение SSE/SSE2 в ядре (`cpu_enable_sse`):** разрешены вычисления с плавающей точкой (`float`/`double`) и инструкции SSE2 для нативных C++ приложений и будущих движков (`litehtml`, `stb_truetype`).
+- **Динамическая куча в верхней памяти ([kheap.h](kheap.h)):** аллокатор `kmalloc`/`kcalloc`/`krealloc`/`kfree`/`kmalloc_aligned` с выравниванием по 16 байт и слиянием свободных блоков (8–48 МиБ в зависимости от объёма ОЗУ + резервная куча 512 КиБ), команда `heap` и Lua-вызов `os.heap()`.
+- **Драйвер ATAPI CD-ROM и парсер ISO9660 ([iso9660.h](iso9660.h)):** чтение файлов произвольного размера (> 8192 Б) напрямую с загрузочного ISO-образа; скрипт [mkiso.py](mkiso.py) расширен опцией `--tree iso_root` для упаковки `/bin/*.elf` и `/share/*` в ISO9660; добавлены консольные команды `isols`, `isocat` и отображение `cd0` в `lsblk`.
+- **Загрузчик релоцируемых ELF64 ([elf.h](elf.h)) и упаковщик [tools/mkelf.py](tools/mkelf.py):** загрузка стандартных `ET_DYN` (`R_X86_64_RELATIVE`) и `ET_EXEC` образов в `kheap` по произвольному адресу (поддержка одновременного запуска до 16 нативных приложений), кроссплатформенная конвертация PE32+ (MinGW) → ELF64 `ET_DYN`.
+- **Системный ABI v1 ([cravg_abi.h](cravg_abi.h)) и C++ SDK ([sdk/cravg_sdk.h](sdk/cravg_sdk.h), [sdk/cravg_rt.cpp](sdk/cravg_rt.cpp)):** единая таблица функций ядра (`malloc`/`free`, `fs`, `iso`, `gfx` с прямым доступом к буферу ARGB `u32*`, `http_get`, декодер PNG/JPEG/GIF, `audio`, буфер обмена), минимальный C/C++ runtime (`new`/`delete`, глобальные конструкторы, `cravg::Vector`, `cravg::String`), линкер-скрипты `sdk/app_pe.ld` и `sdk/app_elf.ld`.
+- **Нативные C++ приложения и мост в `cravgwm`:**
+  - [apps/cravgdemo.cpp](apps/cravgdemo.cpp) (`/bin/demo.elf`): нативное C++ окно с прямым пиксельным растеризатором ARGB, интерактивными кнопками, проверкой `kheap`, аудио и чтением `/share/v011.txt` с ISO9660;
+  - [apps/hello.cpp](apps/hello.cpp) (`/bin/hello.elf`): минимальный шаблон нативного C++ CLI/WM приложения;
+  - мост `native.*` в [luagfx.h](luagfx.h) и WM-обёртка [wm/cravgnative/cravgnative.lua](wm/cravgnative/cravgnative.lua) (`demo`, `hello`, `native /bin/...` в `cravgterm`, `exec /bin/...` в консоли).
+
+---
+
 ## [0.10.0] — 2026-12-05
 
 ### Архитектура и версионирование

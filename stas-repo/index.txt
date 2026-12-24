@@ -6,13 +6,14 @@ cravgconf 0da34356a2c26e1f5389fdc85b6b5a29ac2883714446923161f999d8dbe56163 8163 
 cravgedit 2a6e3e9e2974904c0bdb7babd57440310d6e3942606ff534063b73ca87804777 13700 multi-line GUI text viewer and editor with clipboard. Config: /etc/cravgwm/cravgedit.xml
 cravgfm 43b149cc186e4a122dd060d04c8363c3791c26548f7858f0535b49861133e27c 8222 file manager: browse, edit, create, wallpaper. Config: /etc/cravgwm/cravgfm.xml
 cravginst 66f580ce1910d4822112a6cc54bf73e3cbcc41e7a13197d077793ae30637db48 7563 Arch/Void-style graphical OS installer (CravgFS v2, /etc/fstab, /mnt, stas)
+cravgnative 0f0832b6cd49d8b8c9b67401a9c0b62d282c2ada9c4855916c885b6d34e916f5 1412 WM host wrapper for native C/C++ ELF64 apps (CravgOS 0.11.0 ABI v1)
 cravgpaint a16afe644676dc39681386b23bc5d7ee0f9a49d3613f709c8b68d1253a52a29c 11522 simple 16-color indexed BMP Paint program. Config: /etc/cravgwm/cravgpaint.xml
 cravgplay 98fdba82361f5b3a8ed72d9ba3059ca48d438537ca66180fae79b077ccce510b 8193 Audio/Video Player (AC'97, SB16, PIT WAV & CVA1)
-cravgrun 940819af57d24af8a2277b733005dfc789faf529dccbc010f817764ff827c10a 3946 launcher in the style of rofi: drun, window, run modes. Config: /etc/cravgwm/cravgrun.xml
+cravgrun 4d38d8b71af59cb58023ee1265b4961caed16d36da2b16381cabf35316fbce2f 4064 launcher in the style of rofi: drun, window, run modes. Config: /etc/cravgwm/cravgrun.xml
 cravgtask 4ee134a5c16a71f822726e2dff09958b1dc635709b5656aa55d157e751f750a1 17125 Task Manager, Performance & Freeze/Spike Tracer. Config: none
-cravgterm 875c092a22ddd4cec8615a7b249240b4059929884169f2c38356023792b8c712 30187 terminal window: shell commands, interactive TTY apps, GUI launchers, clipboard. Config: cravgterm.xml
+cravgterm bd73a00753c9e93dff93b544e1d93fb88fa30469e776a57ee2fddaaefe5ce3ec 30469 terminal window: shell commands, interactive TTY apps, GUI launchers, clipboard. Config: cravgterm.xml
 cravgweb 4bb397db5e866e59721f3510ca94b5e14fbcdbb1d9a4a8a612effe4b2cae7469 19675 GUI web browser (HTTP/HTTPS, local files, bookmarks). Config: /etc/cravgwm/cravgweb.xml
-cravgwm f41d21c29761c7d6811189b5e99f4dedff0039e33d693a4ea88628f04ca6225a 71557 floating window manager in the style of Openbox (configuration: /etc/cravgwm/*.xml)
+cravgwm f41a0be2b45a2c9e86d684bf0b9c4ff20e42d64dd75603bbd929487f02d9309c 71569 floating window manager in the style of Openbox (configuration: /etc/cravgwm/*.xml)
 cwm-doc 94ff80144ef2256f814c7575e6dd3548aad88eecee125bd0e8563fe17dd56d83 6021 reference for cravgwm config, apps, templates and telemetry (run in text console: cwm-doc)
 dice b13b8850fb694b72cca438ccae1ec3d6193c780c1e40fa52edb988d41874a746 846 Roll the dice against the computer!
 fact a719ae5713ec3166dd71a0818b8676d1da21502372f570b8a749159928c7713e 288 Calculate factorial n!

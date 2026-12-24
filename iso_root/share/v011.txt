@@ -1,0 +1,3 @@
+CravgOS 0.11.0 Native C/C++ ELF64 Platform (ISO9660 + kheap + cravg_abi v1)
+This file is stored on the ISO9660 filesystem (not RAMFS) and loaded directly by native C++ apps via api->iso_read_alloc().
+Next milestone: CravgOS 0.12.0 litehtml + stb_truetype browser!

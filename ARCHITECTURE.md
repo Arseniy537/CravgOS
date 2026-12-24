@@ -1,8 +1,8 @@
-# Архитектура Cravgos 0.10.0 (`x86_64`)
+# Архитектура Cravgos 0.11.0 (`x86_64`)
 
 ## 1. Загрузка и карта памяти
 
-ОС загружается в 64-битном **Long Mode (x86_64)**:
+ОС загружается в 64-битном **Long Mode (x86_64)** с включённым **SSE/SSE2** (`cpu_enable_sse` в `kmain`):
 - **`boot_iso.s`** (BIOS El Torito + VBE `1024x768x32` по CMOS-флагу `0x7D == 'W'`), **`boot.s`** (GRUB Multiboot), **`boot_efi.c`** (UEFI `x86_64` GOP).
 - Таблицы страниц (`0x1000..0x6FFF`) отображают первые **4 ГиБ** тождественно (2 МБ Huge Pages).
 
@@ -10,9 +10,9 @@
 | Диапазон | Назначение | Примечание |
 |---|---|---|
 | `0x00007C00 .. < 0x90000` | Код, `.rodata`, `.data`, `.bss` ядра | Контролируется в `Makefile` |
-| `0x00100000 .. < 0x900000` | `.bigbss` (`XBSS`) | FS RAMFS, TCP/HTTP/HTML, аудио DMA BDL/PCM, декодеры изображений |
+| `0x00100000 .. < 0x900000` | `.bigbss` (`XBSS`) | FS RAMFS, TCP/HTTP/HTML, аудио DMA BDL/PCM, декодеры изображений, fallback `kheap` |
 | `0x00900000 .. 0x980000` | Стек ядра (`%rsp`) | 512 КБ вниз |
-| `0x01000000+` (`16 MiB+`) | Динамические верхние арены (`ram_arenas_calc`) | `lua_heap` (8–24 МБ), 2 слота сохранения вложенной VM, буфер медиа/загрузок (`4 МБ`), арена поверхностей `gfx` (`16–96 МБ`) |
+| `0x01000000+` (`16 MiB+`) | Динамические верхние арены (`ram_arenas_calc`) | `lua_heap` (8–16 МБ) × 3, медиабуфер (`1–2 МБ`), нативная куча `kheap` и ELF64-модули (`8–48 МБ`), арена поверхностей `gfx` (`11–96 МБ`) |
 
 ---
 
@@ -21,6 +21,10 @@
 | Файл | Ответственность |
 |---|---|
 | [version.h](version.h) | Единый источник версии (`CRAVGOS_VERSION`, `CRAVGOS_FULL_NAME`, `CRAVGOS_USER_AGENT`) |
+| [kheap.h](kheap.h) | Динамическая куча (`kmalloc`/`kcalloc`/`krealloc`/`kfree`/`kmalloc_aligned`) с объединением блоков |
+| [iso9660.h](iso9660.h) | Драйвер ATAPI CD-ROM (PIO `READ(12)`) и парсер ISO9660 для чтения файлов > 8192 Б (`/bin/*.elf`, `/share/*`) |
+| [cravg_abi.h](cravg_abi.h), [elf.h](elf.h) | ABI v1 (`struct cravg_api`, `struct cravg_app_desc`) и загрузчик релоцируемых ELF64 (`ET_DYN` / `ET_EXEC`) |
+| [sdk/](sdk/) и [apps/](apps/) | Минимальный C/C++ runtime (`new`/`delete`, конструкторы, `libc`), линкер-скрипты и нативные C++ ELF-приложения (`/bin/demo.elf`, `/bin/hello.elf`) |
 | [kernel.c](kernel.c) | Точка входа `kmain()`, прерывания/IDT, клавиатура/мышь, PCI, шелл, команды, классический `gui` и клей между подсистемами |
 | [fs.h](fs.h) | Иерархическая RAMFS (`128` узлов x `8192` байт) |
 | [storage.h](storage.h) | ATA PIO драйвер, суперблок `CravgFS v2`, `/etc/fstab`, таблица монтирования `/mnt`, `lsblk`/`mount`/`umount`/`mkfs`, пошаговый TUI-инсталлятор (Void/Arch стиль) |

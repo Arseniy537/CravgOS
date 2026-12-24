@@ -1,7 +1,7 @@
 --stas-bundle
-@@ cravgwm 4363
+@@ cravgwm 4375
 --lua
---needs cravgbar cravgbg cravgrun cravgterm cravgfm cravgedit cravgpaint cravgweb cravgconf cwm-doc cravgtask cravgplay cravginst
+--needs cravgbar cravgbg cravgrun cravgterm cravgfm cravgedit cravgpaint cravgweb cravgconf cwm-doc cravgtask cravgplay cravginst cravgnative
 --members cwm-act cwm-comp cwm-conf cwm-deco cwm-input cwm-menu cwm-paint cwm-ui cwm-util cwm-win cwm-wops cwm-xml cwm-xmlf
 -- cravgwm - floating window manager in the style of Openbox (configuration: /etc/cravgwm/*.xml)
 if CWM then return CWM end

@@ -111,10 +111,10 @@ function M.new(W, args)
 end
 return M
 
-@@ ct-exec 4951
+@@ ct-exec 5233
 --lua
 -- ct-exec - command routing for cravgterm (calls run_out from cravgterm.lua for os.exec allowlist)
-local GM = {fm = "cravgfm", edit = "cravgedit", paint = "cravgpaint", run = "cravgrun", bg = "cravgbg", web = "cravgweb", browse = "cravgweb", conf = "cravgconf", settings = "cravgconf", task = "cravgtask", taskmgr = "cravgtask", cravgtask = "cravgtask", top = "cravgtask", play = "cravgplay", vid = "cravgplay", video = "cravgplay", cravgplay = "cravgplay", installer = "cravginst", install = "cravginst", cravginst = "cravginst"}
+local GM = {fm = "cravgfm", edit = "cravgedit", paint = "cravgpaint", run = "cravgrun", bg = "cravgbg", web = "cravgweb", browse = "cravgweb", conf = "cravgconf", settings = "cravgconf", task = "cravgtask", taskmgr = "cravgtask", cravgtask = "cravgtask", top = "cravgtask", play = "cravgplay", vid = "cravgplay", video = "cravgplay", cravgplay = "cravgplay", installer = "cravginst", install = "cravginst", cravginst = "cravginst", native = "cravgnative", cravgnative = "cravgnative", demo = "cravgnative /bin/demo.elf", hello = "cravgnative /bin/hello.elf"}
 local TA = {luaide = 1, tetris = 1, calendar = 1, ["cwm-doc"] = 1, nim = 1, tower = 1, math = 1, dice = 1, fact = 1, bench = 1}
 local CO = {wm = 1, wmboot = 1, textboot = 1, reboot = 1, halt = 1, crashtest = 1, gui = 1, desktop = 1, gfx = 1}
 local CF = {termconf = "cravgterm.xml", config = "cravgterm.xml", fetchconf = "fetch.xml", webconf = "cravgweb.xml"}
@@ -160,9 +160,11 @@ return function(W, c, run_out, mod, line)
   local gm = mod("ct-games") if gm then gm.start(c, cmd) else c:print("ct-games missing") end
  elseif GM[cmd] then
   local app = GM[cmd]
-  if fs.exists("/apps/" .. app) or ((cmd == "web" or cmd == "browse" or cmd == "conf" or cmd == "settings" or app == "cravgtask" or app == "cravgplay" or app == "cravginst") and ensure(app)) then
+  local sp3 = app:find(" ", 1, true)
+  local base_app = sp3 and app:sub(1, sp3 - 1) or app
+  if fs.exists("/apps/" .. base_app) or ((cmd == "web" or cmd == "browse" or cmd == "conf" or cmd == "settings" or base_app == "cravgtask" or base_app == "cravgplay" or base_app == "cravginst" or base_app == "cravgnative") and ensure(base_app)) then
    W.run(app .. (rest ~= "" and (" " .. rest) or ""))
-  else c:print(app .. " not installed (run: stas install " .. app .. ")") end
+  else c:print(base_app .. " not installed (run: stas install " .. base_app .. ")") end
  elseif cmd == "stas" then
   local sp2 = rest:find(" ", 1, true)
   local sub, arg = rest:sub(1, (sp2 or #rest + 1) - 1), sp2 and U.trim(rest:sub(sp2 + 1)) or ""

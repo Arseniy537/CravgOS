@@ -3596,47 +3596,49 @@ static void web_c_img_info(int i, int *line, int *rows, char *alt, int amax, int
     *lk = it->lk; *surf = it->surf; *w = it->w; *h = it->h;
 }
 
-static uintptr_t hi_lua_base, hi_save1_base, hi_save2_base, hi_media_base, hi_gx_base = 0x1000000u;
-static u32 hi_lua_bytes, hi_media_bytes, hi_gx_bytes;
+static uintptr_t hi_lua_base, hi_save1_base, hi_save2_base, hi_media_base, hi_native_base, hi_gx_base = 0x1000000u;
+static u32 hi_lua_bytes, hi_media_bytes, hi_native_bytes, hi_gx_bytes;
+static u8 kheap_fallback[512u * 1024u] XBSS;
 #define HI_GX_ARENA 1
 static void ram_arenas_calc(void) {
     u32 mb = mem_mib();
     hi_lua_base = 0; hi_lua_bytes = 0; hi_save1_base = 0; hi_save2_base = 0;
-    hi_media_base = 0; hi_media_bytes = 0; hi_gx_base = 0x1000000u; hi_gx_bytes = 0;
+    hi_media_base = 0; hi_media_bytes = 0; hi_native_base = 0; hi_native_bytes = 0;
+    hi_gx_base = 0x1000000u; hi_gx_bytes = 0;
     u32 reserve = (mb <= 96u) ? 8u : 4u;
     if (mb < 40u || mb <= 16u + reserve) return;
     u32 avail_mb = mb - 16u - reserve;
     if (avail_mb < 16u) return;
-    u32 lua_mb = 0, med_mb = 0;
-    if (mb >= 192u && avail_mb >= 92u) { lua_mb = 24u; med_mb = 2u; }
-    else if (mb >= 96u && avail_mb >= 66u) { lua_mb = 16u; med_mb = 2u; }
-    else if (mb >= 56u && avail_mb >= 41u) { lua_mb = 8u; med_mb = 1u; }
-    u32 gx_mb = avail_mb - lua_mb * 3u - med_mb;
+    u32 lua_mb = 0, med_mb = 0, nat_mb = 0;
+    if (mb >= 192u && avail_mb >= 128u) { lua_mb = 16u; med_mb = 2u; nat_mb = 48u; }
+    else if (mb >= 96u && avail_mb >= 72u) { lua_mb = 12u; med_mb = 2u; nat_mb = 24u; }
+    else if (mb >= 56u && avail_mb >= 40u) { lua_mb = 8u; med_mb = 1u; nat_mb = 8u; }
+    else { nat_mb = 4u; }
+    u32 gx_mb = avail_mb - lua_mb * 3u - med_mb - nat_mb;
     if (gx_mb > 96u) gx_mb = 96u;
-    u64 end_addr = (u64)0x1000000u + (u64)(lua_mb * 3u + med_mb + gx_mb) * 1024u * 1024u;
+    u64 end_addr = (u64)0x1000000u + (u64)(lua_mb * 3u + med_mb + nat_mb + gx_mb) * 1024u * 1024u;
     if (*(const u32 *)fbinfo == 0x31494246u) {
         u64 lfb_b = *(const u32 *)(fbinfo + 4);
         u64 lfb_p = *(const u16 *)(fbinfo + 12);
         u64 lfb_h = *(const u16 *)(fbinfo + 10);
         u64 lfb_e = lfb_b + lfb_p * lfb_h;
         if (lfb_b < end_addr && lfb_e > 0x1000000u) {
-            lua_mb = 0; med_mb = 0;
+            lua_mb = 0; med_mb = 0; nat_mb = 0;
             gx_mb = avail_mb > 96u ? 96u : avail_mb;
             u64 gxe = (u64)0x1000000u + (u64)gx_mb * 1024u * 1024u;
             if (lfb_b < gxe && lfb_e > 0x1000000u) return;
         }
     }
+    uintptr_t p = 0x1000000u;
     if (lua_mb > 0) {
-        uintptr_t p = 0x1000000u;
         u32 slot_bytes = lua_mb * 1024u * 1024u;
         hi_lua_base = p; hi_lua_bytes = slot_bytes - 256u * 1024u; p += slot_bytes;
         hi_save1_base = p; p += slot_bytes;
         hi_save2_base = p; p += slot_bytes;
-        if (med_mb > 0) { hi_media_base = p; hi_media_bytes = med_mb * 1024u * 1024u; p += hi_media_bytes; }
-        hi_gx_base = p;
-    } else {
-        hi_gx_base = 0x1000000u;
     }
+    if (med_mb > 0) { hi_media_base = p; hi_media_bytes = med_mb * 1024u * 1024u; p += hi_media_bytes; }
+    if (nat_mb > 0) { hi_native_base = p; hi_native_bytes = nat_mb * 1024u * 1024u; p += hi_native_bytes; }
+    hi_gx_base = p;
     hi_gx_bytes = gx_mb * 1024u * 1024u;
 }
 static int lua_run_tty(const char *cmdline);
@@ -3655,6 +3657,115 @@ static u8 *lua_vm_save_ptr(int depth) {
 #define GX_KBASE(k) (kbase ? kbase : (k))
 #define GX_MOUSE_INIT() do { if (!mouse_tried) { mouse_tried = 1; mouse_init(); } } while (0)
 #define GX_RELEASE_HOOK() (fbc_force = 1)
+#include "kheap.h"
+#include "iso9660.h"
+#include "elf.h"
+
+/* Включаем SSE/SSE2 для нативных C++ приложений и будущих движков (litehtml / stb_truetype) */
+static void cpu_enable_sse(void) {
+    u64 cr0, cr4;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    cr0 = (cr0 & ~(u64)(1u << 2)) | (u64)(1u << 1);  /* clear EM, set MP */
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0));
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= (u64)(1u << 9) | (u64)(1u << 10);         /* OSFXSR | OSXMMEXCPT */
+    __asm__ volatile("mov %0, %%cr4" : : "r"(cr4));
+}
+
+/* ---------- Обёртки ABI v1 (cravg_kernel_api) для нативных C/C++ приложений ---------- */
+static int abi_fs_read(const char *p, void *buf, int max_len) {
+    int fi = fs_resolve(p);
+    if (fi < 0 || fsn[fi].dir || !buf || max_len <= 0) return -1;
+    int n = fsn[fi].size;
+    if (n > max_len) n = max_len;
+    for (int i = 0; i < n; i++) ((u8 *)buf)[i] = fsdata[fi][i];
+    return n;
+}
+static int abi_fs_write(const char *p, const void *buf, int len, int append) {
+    int fi = fs_resolve(p);
+    if (fi < 0) fi = fs_create(p, 0);
+    if (fi < 0 || fsn[fi].dir) return -1;
+    int r = fs_write(fi, (const char *)buf, len, append);
+    if (r >= 0) fs_sync();
+    return r;
+}
+static int abi_fs_exists(const char *p) { return fs_resolve(p) >= 0; }
+static int abi_fs_isdir(const char *p) { int fi = fs_resolve(p); return fi >= 0 && fsn[fi].dir; }
+static int abi_fs_mkdir(const char *p) { int r = fs_create(p, 1); if (r >= 0) fs_sync(); return r >= 0 ? 0 : -1; }
+static int abi_fs_remove(const char *p) { int fi = fs_resolve(p); if (fi < 0) return -1; int r = fs_remove(fi); if (r >= 0) fs_sync(); return r; }
+static int abi_iso_stat(const char *p, cravg_u32 *sz_out, int *dir_out) {
+    u32 lba = 0, sz = 0; int isd = 0;
+    if (iso_stat(p, &lba, &sz, &isd) < 0) return -1;
+    if (sz_out) *sz_out = sz;
+    if (dir_out) *dir_out = isd;
+    return 0;
+}
+static cravg_u32 *abi_gfx_pixels(int s, int *w_out, int *h_out) {
+    if (s < 0 || s >= GFX_MAXS || !gx_s[s].used) return 0;
+    if (w_out) *w_out = gx_s[s].w;
+    if (h_out) *h_out = gx_s[s].h;
+    return gx_s[s].px;
+}
+static cravg_u8 *abi_http_get(const char *url, cravg_u32 *out_len, int *out_status, char *ctype_out, int ctype_cap) {
+    if (out_len) *out_len = 0;
+    if (out_status) *out_status = 0;
+    if (ctype_out && ctype_cap > 0) ctype_out[0] = 0;
+    if (!url || !nic_ok) return 0;
+    if (!net_conf_done) { net_conf_done = 1; net_dhcp_ok = net_dhcp() == 0; }
+    struct hres r; r.url[0] = 0;
+    http_buf = http_data; http_max = sizeof http_data - 1;
+    int e = http_fetch(url, &r);
+    if (out_status) *out_status = r.status;
+    if (ctype_out && ctype_cap > 0) web_scpy(ctype_out, ctype_cap, r.ctype);
+    if (e != 0 || r.body_len <= 0) return 0;
+    cravg_u8 *res = (cravg_u8 *)kmalloc((u64)r.body_len + 1u);
+    if (!res) return 0;
+    for (int i = 0; i < r.body_len; i++) res[i] = (cravg_u8)http_data[r.body_off + i];
+    res[r.body_len] = 0;
+    if (out_len) *out_len = (cravg_u32)r.body_len;
+    return res;
+}
+static int abi_img_decode_surf(const cravg_u8 *data, cravg_u32 len, int *w_out, int *h_out) {
+    if (!data || !len) return -1;
+    if (img_decode_gui(data, (int)len, IM_GUI_MAXW, IM_GUI_MAXH) != 0) return -1;
+    int s = gx_new(im_ow, im_oh);
+    if (s <= 0) return -1;
+    u32 *px = gx_s[s].px;
+    int tot = im_ow * im_oh;
+    for (int p = 0; p < tot; p++) {
+        u32 cnt = im_n[p];
+        if (!cnt) { px[p] = 0; continue; }
+        u32 r = im_r[p] / cnt, g = im_g[p] / cnt, b = im_b[p] / cnt, a = im_a[p] / cnt;
+        if (r > 255) r = 255;
+        if (g > 255) g = 255;
+        if (b > 255) b = 255;
+        if (a > 255) a = 255;
+        px[p] = (a << 24) | (r << 16) | (g << 8) | b;
+    }
+    if (w_out) *w_out = im_ow;
+    if (h_out) *h_out = im_oh;
+    return s;
+}
+static const char *abi_clip_get(void) {
+    vbox_clip_poll();
+    clip_buf[clip_len < FS_FSZ ? clip_len : FS_FSZ - 1] = 0;
+    return clip_buf;
+}
+static void abi_clip_set(const char *s, int len) { lua_setclip(s, len); }
+
+static const struct cravg_api cravg_kernel_api = {
+    CRAVG_ABI_VERSION, (cravg_u32)sizeof(struct cravg_api), CRAVGOS_VERSION,
+    kmalloc, kcalloc, krealloc, kfree, kheap_stats,
+    puts, putc, serial_puts, now_ms, delay_ms, lua_rtc,
+    abi_fs_read, abi_fs_write, abi_fs_exists, abi_fs_isdir, abi_fs_mkdir, abi_fs_remove,
+    abi_iso_stat, iso_read_alloc,
+    gx_new, gx_del, gx_target, gx_clip, gx_fill, gx_raw, gx_getpx, gx_text, gx_blit, gx_scale, gx_grad, gx_round,
+    abi_gfx_pixels, gx_loadbmp,
+    abi_http_get, abi_img_decode_surf,
+    audio_tone_nb, audio_play_wav_buf, audio_stop, audio_set_volume, audio_driver_name,
+    abi_clip_get, abi_clip_set
+};
+
 #define LUA_HEAP_SIZE (2048 * 1024)
 #define LUA_HEAP_ATTR XBSS
 #define LUA_EXT
@@ -3662,6 +3773,7 @@ static u8 *lua_vm_save_ptr(int depth) {
 #define LUA_WEB_DL
 #define LUA_AUDIO
 #define LUA_STORAGE
+#define LUA_NATIVE
 #define LUA_CLIP
 #define LUA_RUN_TTY lua_run_tty
 #define LUA_VM_SAVE_PTR lua_vm_save_ptr
@@ -3830,12 +3942,13 @@ static void help(char *args) {
     bx_row("         ", "fastfetch free perf save reboot halt user hostname setup installer", 78);
     bx_mid(78);
     bx_row("FILES    ", "fm (commander) ls cd pwd mkdir touch cat rm cp mv tree df edit", 78);
-    bx_row("STORAGE  ", "lsblk mount umount mkfs write append save", 78);
+    bx_row("STORAGE  ", "lsblk mount umount mkfs isols isocat write append save", 78);
     bx_mid(78);
     bx_row("NETWORK  ", "web (http+https browser) curl ifconfig dhcp dns ping", 78);
     bx_row("         ", "nslookup netdiag arp lspci netmgr wifi", 78);
     bx_mid(78);
     bx_row("AUDIO/AV ", "play (wav/cva/demo) audioinfo beep", 78);
+    bx_row("NATIVE   ", "exec FILE [ARGS] (ELF64 C/C++) heap isols isocat", 78);
     bx_row("TOOLS    ", "calc cowsay lua stas (packages) gui (desktop)", 78);
     bx_row("PIXELS   ", "wm wmboot textboot gfxinfo (window manager, pixel mode)", 78);
     bx_row("GAMES    ", "guess rps snake                FUN   matrix", 78);
@@ -3950,6 +4063,62 @@ static int stor_apply_install(const char *u, const char *h, int ru, int tidx, co
 }
 static void stor_reboot(void) { reboot(); }
 
+static void isols_cb(const char *nm, u32 sz, int isd, void *ctx) {
+    (void)ctx;
+    if (isd) { puts("  [DIR]  "); puts(nm); putc('/'); putc('\n'); }
+    else { puts("  [FILE] "); puts(nm); puts("  ("); putu(sz); puts(" B)\n"); }
+}
+static void cmd_isols(char *args) {
+    if (!iso_present) { puts("isols: no ISO9660 CD-ROM detected\n"); return; }
+    char *dir = tok(&args);
+    const char *p = (dir && *dir) ? dir : "/";
+    puts("ISO9660 "); puts(iso_vol_id); puts(" : "); puts(p); putc('\n');
+    int n = iso_list(p, isols_cb, 0);
+    if (n < 0) puts("isols: directory not found\n");
+}
+static void cmd_isocat(char *args) {
+    if (!iso_present) { puts("isocat: no ISO9660 CD-ROM detected\n"); return; }
+    char *p = tok(&args);
+    if (!p) { puts("usage: isocat /share/v011.txt\n"); return; }
+    u32 sz = 0;
+    u8 *buf = iso_read_alloc(p, &sz);
+    if (!buf) { puts("isocat: cannot read "); puts(p); putc('\n'); return; }
+    u32 lim = sz > 4096u ? 4096u : sz;
+    for (u32 i = 0; i < lim; i++) putc((char)buf[i]);
+    if (lim == 0 || buf[lim - 1] != '\n') putc('\n');
+    if (sz > lim) { puts("... (truncated, total "); putu(sz); puts(" B)\n"); }
+    kfree(buf);
+}
+static void cmd_exec(char *args) {
+    char *p = tok(&args);
+    if (!p) { puts("usage: exec /bin/demo.elf [args]   (list with: isols /bin)\n"); return; }
+    char full[80];
+    if (p[0] == '/') web_scpy(full, sizeof full, p);
+    else {
+        int k = 0; full[0] = 0;
+        const char *pre = "/bin/";
+        while (pre[k]) { full[k] = pre[k]; k++; }
+        int j = 0; while (p[j] && k < (int)sizeof full - 1) full[k++] = p[j++];
+        full[k] = 0;
+    }
+    char err[96]; err[0] = 0;
+    int rc = elf_run_cli(full, args, &cravg_kernel_api, err, (int)sizeof err);
+    if (rc < 0 && err[0]) { puts("exec: "); puts(err); putc('\n'); }
+}
+static void cmd_heap(void) {
+    u64 u = 0, fr = 0, tot = 0; u32 blk = 0;
+    kheap_stats(&u, &fr, &tot, &blk);
+    puts("Native Heap (kheap): "); putu((u32)(u / 1024u)); puts(" KiB used / ");
+    putu((u32)(tot / 1024u)); puts(" KiB total ("); putu((u32)(fr / 1024u));
+    puts(" KiB free, "); putu(blk); puts(" blocks)\n");
+    puts("Loaded ELF64 modules: "); putu((u32)elf_active_count()); putc('\n');
+    for (int i = 0; i < ELF_MAX_MODS; i++) if (elf_mods[i].active) {
+        puts("  ["); putu((u32)i); puts("] "); puts(elf_mods[i].path);
+        puts(" ("); putu((u32)(elf_mods[i].mem_size / 1024u)); puts(" KiB");
+        puts(elf_mods[i].is_wm ? ", WM)\n" : ", CLI)\n");
+    }
+}
+
 static void cmd_audioinfo(void) {
     puts("Audio driver : "); puts(audio_driver_name()); puts(" ("); puts(audio_driver_id()); puts(")\n");
     puts("Output format: "); putu(AUD_RATE); puts(" Hz, 16-bit stereo\n");
@@ -4006,6 +4175,9 @@ static void cmd_play(char *args) {
 static void cmd_lsblk(void) {
     puts("NAME        SIZE      FSTYPE     MOUNTPOINT\n");
     puts("ram0        1024K     ramfs      /\n");
+    if (iso_present) {
+        puts("cd0         ISO       iso9660    /iso ("); puts(iso_vol_id); puts(")\n");
+    }
     if (ata_present) {
         puts("ata0        "); putu(ata_sectors_total / 2048u); puts("M");
         int pad = 9; while (pad-- > 0) putc(' ');
@@ -4231,6 +4403,10 @@ static void run(char *line) {
     else if (streq(cmd, "audioinfo") || streq(cmd, "audio")) cmd_audioinfo();
     else if (streq(cmd, "play") || streq(cmd, "vid")) cmd_play(args);
     else if (streq(cmd, "lsblk")) cmd_lsblk();
+    else if (streq(cmd, "isols")) cmd_isols(args);
+    else if (streq(cmd, "isocat")) cmd_isocat(args);
+    else if (streq(cmd, "exec")) cmd_exec(args);
+    else if (streq(cmd, "heap")) cmd_heap();
     else if (streq(cmd, "mount")) cmd_mount(args);
     else if (streq(cmd, "umount")) cmd_umount(args);
     else if (streq(cmd, "mkfs")) cmd_mkfs(args);
@@ -4394,6 +4570,7 @@ void shell_main(void) {
 }
 void kmain(void) {
     idt_init();                                    /* первым делом: исключения больше не убивают машину */
+    cpu_enable_sse();                              /* SSE/SSE2 для нативных C/C++ ELF64 приложений */
     serial_init();
     serial_puts("CRAVGOS " CRAVGOS_VERSION " BOOT\n");
     pit_init(); pit_prev = pit_read(); pit_ms = 0; pit_rem = 0;
@@ -4405,6 +4582,8 @@ void kmain(void) {
     ram_arenas_calc();
     if (hi_lua_base) lua_set_arena((u8 *)hi_lua_base, hi_lua_bytes);
     if (hi_media_base) audio_set_media_arena((u8 *)hi_media_base, hi_media_bytes);
+    if (hi_native_base && hi_native_bytes) kheap_init((void *)hi_native_base, hi_native_bytes);
+    else kheap_init(kheap_fallback, sizeof kheap_fallback);
     gfx_boot();                                    /* пиксельный режим, если его включил загрузчик (wmboot) */
     audio_init();
     if (!mouse_tried) { mouse_tried = 1; mouse_init(); }
@@ -4414,6 +4593,7 @@ void kmain(void) {
     if (!rng) rng = 1;
     dhcp_xid ^= rng;
     ata_init();
+    iso_init();
     if (!disk_load()) {
         fs_boot();
         if (ata_present) disk_save();
@@ -4616,6 +4796,9 @@ void kmain(void) {
         puts(" MiB) - changes saved to hard disk\n");
     } else {
         puts("storage: RAMFS only (no ATA hard disk detected)\n");
+    }
+    if (iso_present) {
+        puts("cdrom  : ISO9660 "); puts(iso_vol_id); puts(" (ATAPI)  -  run 'isols /bin' or 'exec /bin/demo.elf'\n");
     }
     putc('\n');
     fbc_force = 1;
