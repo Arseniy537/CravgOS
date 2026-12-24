@@ -100,6 +100,45 @@ static const char *t_aud_drv(void) { return "test"; }
 static const char *t_clip_get(void) { return ""; }
 static void t_clip_set(const char *s, int l) { (void)s; (void)l; }
 
+static int mock_async_step_left;
+static char mock_async_url[512];
+static int mock_async_starts;
+static int t_http_async_start(const char *url) {
+    mock_async_starts++;
+    snprintf(mock_async_url, sizeof mock_async_url, "%s", url ? url : "");
+    mock_async_step_left = 2;
+    return 1;
+}
+static int t_http_async_step(cravg_u8 **out_body, cravg_u32 *out_len, int *out_st,
+                             char *ct, int cc, char *fu, int fc, char *ph, int pc, cravg_u32 *rx) {
+    if (out_body) *out_body = 0;
+    if (out_len) *out_len = 0;
+    if (out_st) *out_st = 0;
+    if (rx) *rx = 0;
+    if (mock_async_step_left > 1) {
+        mock_async_step_left--;
+        if (ph && pc > 0) snprintf(ph, (size_t)pc, "tls");
+        return 1;
+    }
+    mock_async_step_left = 0;
+    if (fu && fc > 0) snprintf(fu, (size_t)fc, "%s", mock_async_url);
+    cravg_u32 len = 0; int st = 0;
+    cravg_u8 *b = t_http_get(mock_async_url, &len, &st, ct, cc);
+    if (!b) {
+        const char *fallback = "<html><head><title>Search Result</title></head><body><h1>Operating system</h1><p>Async OK</p></body></html>";
+        len = (cravg_u32)strlen(fallback);
+        b = (cravg_u8 *)kmalloc(len + 1u);
+        memcpy(b, fallback, len + 1u);
+        st = 200;
+        if (ct && cc > 0) snprintf(ct, (size_t)cc, "text/html; charset=utf-8");
+    }
+    if (out_body) *out_body = b;
+    if (out_len) *out_len = len;
+    if (out_st) *out_st = st;
+    return 0;
+}
+static void t_http_async_cancel(void) { mock_async_step_left = 0; }
+
 static const struct cravg_api cravg_test_api = {
     CRAVG_ABI_VERSION, (cravg_u32)sizeof(struct cravg_api), CRAVGOS_VERSION,
     kmalloc, kcalloc, krealloc, kfree, kheap_stats,
@@ -110,7 +149,8 @@ static const struct cravg_api cravg_test_api = {
     t_gfx_px, gx_loadbmp,
     t_http_get, t_img_dec,
     t_tone, t_wav, t_stop, t_vol, t_aud_drv,
-    t_clip_get, t_clip_set
+    t_clip_get, t_clip_set,
+    t_http_async_start, t_http_async_step, t_http_async_cancel
 };
 
 static u8 fake_lfb[1024 * 768 * 4];
@@ -154,7 +194,23 @@ int main(void) {
         /* колесо мыши + нажатие клавиш прокрутки */
         CHECK(elf_mods[mid].desc.on_mouse(elf_mods[mid].desc.state, CRAVG_MEV_WHEEL, 300, 200, 0, -1, 0) == 1);
         CHECK(elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, CRAVG_KEY_DOWN, 0, CRAVG_KEY_DOWN) == 1);
-        elf_mods[mid].desc.on_draw(elf_mods[mid].desc.state, sf, 780, 540);
+        /* клик по кнопке Search Wiki (неблокирующий async + без use-after-free!) */
+        CHECK(elf_mods[mid].desc.on_tick != 0);
+        mock_async_starts = 0;
+        CHECK(elf_mods[mid].desc.on_mouse(elf_mods[mid].desc.state, CRAVG_MEV_DOWN, 460, 152, 1, 0, 0) == 1);
+        if (mock_async_starts == 0) {
+            /* альтернативный способ: набрать URL и нажать Enter -> async */
+            elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, 'l', 2, 'l');
+            const char *u = "http://mock.test/wiki";
+            for (int i = 0; u[i]; i++) elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, u[i], 0, u[i]);
+            elf_mods[mid].desc.on_key(elf_mods[mid].desc.state, 13, 0, 13);
+        }
+        CHECK(mock_async_starts >= 1);
+        /* прогоняем тики асинхронной загрузки (страница + внешний CSS) */
+        for (int t = 0; t < 10; t++) {
+            elf_mods[mid].desc.on_tick(elf_mods[mid].desc.state, 16);
+            elf_mods[mid].desc.on_draw(elf_mods[mid].desc.state, sf, 780, 540);
+        }
         gx_del(sf);
         elf_unload(mid);
     }

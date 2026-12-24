@@ -107,7 +107,8 @@ static const struct cravg_api cravg_kernel_api = {
     t_gfx_px, gx_loadbmp,
     t_http_get, t_img_dec,
     t_tone, t_wav, t_stop, t_vol, t_aud_drv,
-    t_clip_get, t_clip_set
+    t_clip_get, t_clip_set,
+    0, 0, 0
 };
 
 #define LUA_EXT

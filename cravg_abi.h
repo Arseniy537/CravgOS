@@ -126,6 +126,13 @@ struct cravg_api {
     /* Буфер обмена */
     const char *(*clip_get)(void);
     void (*clip_set)(const char *s, int len);
+
+    /* Неблокирующий асинхронный HTTP/HTTPS (пошаговый <= 8 мс на кадр, без фризов WM) */
+    int  (*http_async_start)(const char *url);
+    int  (*http_async_step)(cravg_u8 **out_body, cravg_u32 *out_len, int *out_status,
+                            char *ctype_out, int ctype_cap, char *furl_out, int furl_cap,
+                            char *phase_out, int phase_cap, cravg_u32 *rx_bytes);
+    void (*http_async_cancel)(void);
 };
 
 typedef int (*cravg_entry_fn)(const struct cravg_api *api, int mode, const char *args, struct cravg_app_desc *out_desc);

@@ -3723,7 +3723,9 @@ static cravg_u8 *abi_http_get(const char *url, cravg_u32 *out_len, int *out_stat
     } else {
         http_buf = http_data; http_max = sizeof http_data - 1;
     }
+    http_abort = web_abort_cb;
     int e = http_get_follow(url, &r);
+    http_abort = 0;
     if (out_status) *out_status = r.status;
     if (ctype_out && ctype_cap > 0) web_scpy(ctype_out, ctype_cap, r.ctype);
     cravg_u8 *res = 0;
@@ -3769,6 +3771,114 @@ static const char *abi_clip_get(void) {
 }
 static void abi_clip_set(const char *s, int len) { lua_setclip(s, len); }
 
+static int abi_ha_active, abi_ha_netconf;
+static struct hres abi_ha_res;
+static char abi_ha_url[512];
+static u8 *abi_ha_hb, *abi_ha_hr;
+static u8 *abi_ha_prev_hb, *abi_ha_prev_hr;
+static int abi_ha_prev_hm, abi_ha_prev_hrm;
+
+static void abi_http_async_cancel(void) {
+    if (!abi_ha_active) return;
+    http_async_stop();
+    http_buf = abi_ha_prev_hb; http_max = abi_ha_prev_hm;
+    http_raw = abi_ha_prev_hr; http_rawmax = abi_ha_prev_hrm;
+    if (abi_ha_hb) { kfree(abi_ha_hb); abi_ha_hb = 0; }
+    if (abi_ha_hr) { kfree(abi_ha_hr); abi_ha_hr = 0; }
+    abi_ha_active = 0;
+    abi_ha_netconf = 0;
+}
+
+static int abi_http_async_start(const char *url) {
+    abi_http_async_cancel();
+    if (!url || !url[0] || !nic_ok) return HE_CONNECT;
+    abi_ha_prev_hb = http_buf; abi_ha_prev_hm = http_max;
+    abi_ha_prev_hr = http_raw; abi_ha_prev_hrm = http_rawmax;
+    abi_ha_hb = (u8 *)kmalloc(1024u * 1024u);
+    abi_ha_hr = (u8 *)kmalloc(1024u * 1024u);
+    if (abi_ha_hb && abi_ha_hr) {
+        http_buf = abi_ha_hb; http_max = (1024 * 1024) - 1;
+        http_raw = abi_ha_hr; http_rawmax = (1024 * 1024) - 1;
+    } else {
+        if (abi_ha_hb) { kfree(abi_ha_hb); abi_ha_hb = 0; }
+        if (abi_ha_hr) { kfree(abi_ha_hr); abi_ha_hr = 0; }
+        http_buf = http_data; http_max = sizeof http_data - 1;
+    }
+    web_scpy(abi_ha_url, (int)sizeof abi_ha_url, url);
+    abi_ha_res.url[0] = 0; abi_ha_res.loc[0] = 0; abi_ha_res.ctype[0] = 0;
+    abi_ha_res.status = 0; abi_ha_res.body_off = 0; abi_ha_res.body_len = 0;
+    abi_ha_active = 1;
+    if (!net_conf_done) {
+        dhcp_nb_init();
+        abi_ha_netconf = 1;
+        return 1;
+    }
+    abi_ha_netconf = 0;
+    int ar = http_async_start(abi_ha_url, &abi_ha_res);
+    if (ar < 0) { abi_http_async_cancel(); return ar; }
+    return 1;
+}
+
+static int abi_http_async_step(cravg_u8 **out_body, cravg_u32 *out_len, int *out_status,
+                               char *ctype_out, int ctype_cap, char *furl_out, int furl_cap,
+                               char *phase_out, int phase_cap, cravg_u32 *rx_bytes) {
+    if (out_body) *out_body = 0;
+    if (out_len) *out_len = 0;
+    if (out_status) *out_status = 0;
+    if (ctype_out && ctype_cap > 0) ctype_out[0] = 0;
+    if (furl_out && furl_cap > 0) furl_out[0] = 0;
+    if (phase_out && phase_cap > 0) phase_out[0] = 0;
+    if (rx_bytes) *rx_bytes = 0;
+    if (!abi_ha_active) return -1;
+
+    if (abi_ha_netconf) {
+        u32 sl = now_ms(); int dr = 0;
+        while (now_ms() - sl < 6u) { dr = dhcp_nb_step(); if (dr != 0) break; }
+        if (dr == 0) {
+            if (phase_out && phase_cap > 0) web_scpy(phase_out, phase_cap, "dhcp");
+            return 1;
+        }
+        net_conf_done = 1;
+        if (dr > 0) net_dhcp_ok = 1;
+        abi_ha_netconf = 0;
+        int ar = http_async_start(abi_ha_url, &abi_ha_res);
+        if (ar < 0) {
+            if (phase_out && phase_cap > 0) web_scpy(phase_out, phase_cap, http_err_str(ar));
+            abi_http_async_cancel();
+            return ar;
+        }
+        if (phase_out && phase_cap > 0) web_scpy(phase_out, phase_cap, http_async_phase());
+        return 1;
+    }
+
+    int r = http_async_step();
+    if (r > 0) {
+        if (phase_out && phase_cap > 0) web_scpy(phase_out, phase_cap, http_async_phase());
+        if (rx_bytes) *rx_bytes = (ha.st == HA_HTTP_RX) ? (cravg_u32)(ha.https ? http_tls_len() : tcp_blen) : 0u;
+        return 1;
+    }
+    if (out_status) *out_status = abi_ha_res.status;
+    if (ctype_out && ctype_cap > 0) web_scpy(ctype_out, ctype_cap, abi_ha_res.ctype);
+    if (furl_out && furl_cap > 0) web_scpy(furl_out, furl_cap, abi_ha_res.url[0] ? abi_ha_res.url : abi_ha_url);
+    if (r < 0) {
+        if (phase_out && phase_cap > 0) web_scpy(phase_out, phase_cap, http_err_str(r));
+        abi_http_async_cancel();
+        return r;
+    }
+    cravg_u8 *res = 0;
+    if (abi_ha_res.body_len > 0) {
+        res = (cravg_u8 *)kmalloc((u64)abi_ha_res.body_len + 1u);
+        if (res) {
+            for (int i = 0; i < abi_ha_res.body_len; i++) res[i] = (cravg_u8)http_buf[abi_ha_res.body_off + i];
+            res[abi_ha_res.body_len] = 0;
+            if (out_body) *out_body = res;
+            if (out_len) *out_len = (cravg_u32)abi_ha_res.body_len;
+        }
+    }
+    abi_http_async_cancel();
+    return 0;
+}
+
 static const struct cravg_api cravg_kernel_api = {
     CRAVG_ABI_VERSION, (cravg_u32)sizeof(struct cravg_api), CRAVGOS_VERSION,
     kmalloc, kcalloc, krealloc, kfree, kheap_stats,
@@ -3779,7 +3889,8 @@ static const struct cravg_api cravg_kernel_api = {
     abi_gfx_pixels, gx_loadbmp,
     abi_http_get, abi_img_decode_surf,
     audio_tone_nb, audio_play_wav_buf, audio_stop, audio_set_volume, audio_driver_name,
-    abi_clip_get, abi_clip_set
+    abi_clip_get, abi_clip_set,
+    abi_http_async_start, abi_http_async_step, abi_http_async_cancel
 };
 
 #define LUA_HEAP_SIZE (2048 * 1024)

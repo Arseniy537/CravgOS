@@ -254,6 +254,7 @@ public:
         for (char &ch : tp) ch = (char)tolower((unsigned char)ch);
         if (tp == "submit" || tp == "button") kind = "submit";
         else if (tp == "hidden") kind = "hidden";
+        else if (tp == "checkbox" || tp == "radio") kind = "check";
         else kind = "text";
 
         auto it_n = attrs.find("name");
@@ -270,6 +271,8 @@ public:
         if (kind == "submit") {
             box_w = (int)value.size() * 9 + 20;
             if (box_w < 68) box_w = 68;
+        } else if (kind == "check") {
+            box_w = 14; box_h = 14;
         } else if (kind == "hidden") {
             box_w = 0; box_h = 0;
         }
@@ -313,6 +316,9 @@ public:
     std::string pending_nav;
     std::map<std::string, CachedImg> img_cache;
     std::map<std::string, std::string> css_cache;
+    std::vector<std::string> pending_imgs;
+    std::vector<std::string> pending_css;
+    bool defer_net_subres = false;
     int net_css_fetched = 0;
     int net_img_fetched = 0;
 
@@ -467,14 +473,18 @@ public:
             for (char &ch : lo) ch = (char)tolower((unsigned char)ch);
             if (lo.find(".svg") == std::string::npos && lo.find(".ico") == std::string::npos) {
                 net_img_fetched++;
-                cravg_u32 sz = 0; int st = 0; char ct[48];
-                cravg_u8 *d = api->http_get(full.c_str(), &sz, &st, ct, sizeof ct);
-                if (d && st == 200 && sz > 0) {
-                    int sf = api->img_decode_surf(d, sz, &ci.w, &ci.h);
-                    if (sf <= 0) { sf = api->gfx_load_bmp(d, (int)sz); if (sf > 0) api->gfx_pixels(sf, &ci.w, &ci.h); }
-                    if (sf > 0) ci.surf = sf;
+                if (defer_net_subres) {
+                    pending_imgs.push_back(full);
+                } else {
+                    cravg_u32 sz = 0; int st = 0; char ct[48];
+                    cravg_u8 *d = api->http_get(full.c_str(), &sz, &st, ct, sizeof ct);
+                    if (d && st == 200 && sz > 0) {
+                        int sf = api->img_decode_surf(d, sz, &ci.w, &ci.h);
+                        if (sf <= 0) { sf = api->gfx_load_bmp(d, (int)sz); if (sf > 0) api->gfx_pixels(sf, &ci.w, &ci.h); }
+                        if (sf > 0) ci.surf = sf;
+                    }
+                    if (d) api->free(d);
                 }
-                if (d) api->free(d);
             }
         }
         img_cache[full] = ci;
@@ -621,13 +631,17 @@ public:
             /* пропускаем огромные бандлы load.php (тысячи селекторов), чтобы крупные сайты рендерились мгновенно */
             if (full.find("load.php") != std::string::npos) return;
             net_css_fetched++;
-            cravg_u32 sz = 0; int st = 0; char ct[48];
-            cravg_u8 *d = api->http_get(full.c_str(), &sz, &st, ct, sizeof ct);
-            if (d && st == 200 && sz > 0 && sz <= 48u * 1024u) {
-                text.assign((const char *)d, sz);
-                css_cache[full] = text;
+            if (defer_net_subres) {
+                pending_css.push_back(full);
+            } else {
+                cravg_u32 sz = 0; int st = 0; char ct[48];
+                cravg_u8 *d = api->http_get(full.c_str(), &sz, &st, ct, sizeof ct);
+                if (d && st == 200 && sz > 0 && sz <= 48u * 1024u) {
+                    text.assign((const char *)d, sz);
+                    css_cache[full] = text;
+                }
+                if (d) api->free(d);
             }
-            if (d) api->free(d);
         }
     }
 
@@ -642,7 +656,7 @@ public:
 
     litehtml::element::ptr create_element(const char *tag_name, const litehtml::string_map &attributes,
                                           const std::shared_ptr<litehtml::document> &doc) override {
-        if (tag_name && (strcasecmp(tag_name, "input") == 0 || strcasecmp(tag_name, "button") == 0)) {
+        if (tag_name && strcasecmp(tag_name, "input") == 0) {
             return std::make_shared<FormControlEl>(doc, app, tag_name, attributes);
         }
         return nullptr;
@@ -684,8 +698,20 @@ public:
     bool url_focus = false;
     bool url_sel_all = false;
     std::string status_msg = "ready";
+    std::string page_status_msg = "ready";
     int scroll_y = 0;
     int doc_h = 0;
+
+    enum FetchKind { FETCH_NONE = 0, FETCH_PAGE = 1, FETCH_CSS = 2, FETCH_IMG = 3 };
+    bool use_async = false;
+    FetchKind fetch_kind = FETCH_NONE;
+    std::string fetch_url;
+    std::string fetch_phase;
+    cravg_u32 fetch_rx = 0;
+    int fetch_anim = 0;
+    std::string last_html;
+    bool css_updated = false;
+    int sub_done = 0, sub_total = 0;
 
     std::vector<std::string> hist;
     int hist_idx = -1;
@@ -697,9 +723,24 @@ public:
     }
 
     ~LiteWebApp() {
+        cancel_fetch();
         doc.reset();
         container.clear_images();
         fp.unload(api);
+    }
+
+    void cancel_fetch() {
+        if (fetch_kind != FETCH_NONE && api && api->http_async_cancel) {
+            api->http_async_cancel();
+        }
+        fetch_kind = FETCH_NONE;
+        fetch_url.clear();
+        fetch_phase.clear();
+        fetch_rx = 0;
+        container.pending_imgs.clear();
+        container.pending_css.clear();
+        sub_done = sub_total = 0;
+        css_updated = false;
     }
 
     static std::string html_escape(const std::string &s) {
@@ -748,114 +789,51 @@ public:
         return out;
     }
 
-    void set_html(const std::string &html, const std::string &url) {
+    void set_html(const std::string &html, const std::string &url, bool keep_images = false) {
         focused_input = nullptr;
-        container.clear_images();
+        if (!keep_images) {
+            container.clear_images();
+            container.pending_imgs.clear();
+            container.pending_css.clear();
+        }
         container.net_css_fetched = 0;
+        container.defer_net_subres = use_async;
         container.base_url = url;
         container.page_title.clear();
         container.view_w = win_w - SB;
         container.view_h = win_h - TH - BH;
         std::string clean = strip_heavy_tags(html);
+        last_html = clean;
         doc = litehtml::document::createFromString(clean.c_str(), &container, MASTER_CSS);
+        container.defer_net_subres = false;
         if (doc) {
             doc->render((litehtml::pixel_t)(win_w - SB));
             doc_h = (int)doc->height();
         } else {
             doc_h = 0;
         }
-        scroll_y = 0;
+        if (!keep_images) scroll_y = 0;
+        else clamp_scroll();
+        sub_done = 0;
+        sub_total = (int)(container.pending_css.size() + container.pending_imgs.size());
     }
 
-    void navigate(std::string url, bool push_hist = true) {
-        /* убираем пробелы по краям */
-        while (!url.empty() && isspace((unsigned char)url.front())) url.erase(url.begin());
-        while (!url.empty() && isspace((unsigned char)url.back())) url.pop_back();
-        if (url.empty()) url = "about:start";
-        if (url.find("://") == std::string::npos && url.compare(0, 6, "about:") != 0) {
-            url = (url[0] == '/' ? "file://" : "https://") + url;
-        }
+    void show_net_error(const std::string &url, int st, const char *detail) {
+        std::string msg = (detail && *detail) ? detail : ("Network unreachable or TLS/HTTP error (status " + std::to_string(st) + ").");
+        std::string errp = "<!DOCTYPE html><html><head><title>Connection Error</title></head><body>"
+                           "<h2>Cannot open URL</h2><p><code>" + html_escape(url) + "</code></p>"
+                           "<p>" + html_escape(msg) + (st ? (" (HTTP " + std::to_string(st) + ")") : "") + "</p>"
+                           "<p><a href=\"about:start\">Return to Start Page</a> &bull; <a href=\"about:demo\">Offline CSS3 Demo</a></p></body></html>";
+        set_html(errp, url);
+        page_status_msg = status_msg = msg;
+    }
 
-        cur_url = url;
-        url_buf = url;
-        url_focus = false;
-        url_sel_all = false;
-        if (push_hist) {
-            if (hist_idx + 1 < (int)hist.size()) hist.resize((size_t)(hist_idx + 1));
-            hist.push_back(url);
-            hist_idx = (int)hist.size() - 1;
-        }
-
-        if (url == "about:start") {
-            set_html(ABOUT_START_HTML, url);
-            status_msg = "Start Page (litehtml 0.10)";
-            return;
-        }
-        if (url == "about:demo") {
-            set_html(ABOUT_DEMO_HTML, url);
-            status_msg = "CSS3 & Cyrillic Showcase";
-            return;
-        }
-        if (url.compare(0, 10, "about:echo") == 0) {
-            std::string q = url.size() > 11 ? litehtml::url::decode(url.substr(11)) : "";
-            std::string page = "<!DOCTYPE html><html><head><title>Form Echo</title></head><body>"
-                               "<h2>Form Submitted!</h2><p>Query string: <code>" + html_escape(q) + "</code></p>"
-                               "<p><a href=\"about:demo\">&larr; Back to CSS3 Demo</a> | <a href=\"about:start\">Start Page</a></p></body></html>";
-            set_html(page, url);
-            status_msg = "Form submitted";
-            return;
-        }
-        if (url.compare(0, 6, "iso://") == 0) {
-            std::string path = url.substr(6);
-            cravg_u32 sz = 0;
-            cravg_u8 *d = api->iso_read_alloc(path.c_str(), &sz);
-            if (!d) {
-                set_html("<html><body><h2>ISO9660 File Not Found</h2><p>" + html_escape(path) + "</p><p><a href=\"about:start\">Start</a></p></body></html>", url);
-                status_msg = "ISO file not found";
-                return;
-            }
-            bool is_html = path.size() > 5 && (strcasecmp(path.c_str() + path.size() - 5, ".html") == 0 ||
-                                               strcasecmp(path.c_str() + path.size() - 4, ".htm") == 0);
-            std::string content((const char *)d, sz);
-            api->free(d);
-            if (is_html) set_html(content, url);
-            else set_html("<html><head><title>" + html_escape(path) + "</title></head><body><h3>ISO9660: " + html_escape(path) +
-                          "</h3><pre>" + html_escape(content) + "</pre><p><a href=\"about:start\">Start</a></p></body></html>", url);
-            status_msg = "ISO9660 loaded (" + std::to_string(sz) + " B)";
-            return;
-        }
-        if (url.compare(0, 7, "file://") == 0) {
-            std::string path = url.substr(7);
-            static char fbuf[8193];
-            int n = api->fs_read(path.c_str(), fbuf, 8192);
-            if (n < 0) {
-                set_html("<html><body><h2>File Not Found</h2><p>" + html_escape(path) + "</p><p><a href=\"about:start\">Start</a></p></body></html>", url);
-                status_msg = "File not found";
-                return;
-            }
-            fbuf[n] = 0;
-            bool is_html = path.size() > 5 && (strcasecmp(path.c_str() + path.size() - 5, ".html") == 0 ||
-                                               strcasecmp(path.c_str() + path.size() - 4, ".htm") == 0);
-            if (is_html) set_html(std::string(fbuf, (size_t)n), url);
-            else set_html("<html><head><title>" + html_escape(path) + "</title></head><body><h3>File: " + html_escape(path) +
-                          "</h3><pre>" + html_escape(std::string(fbuf, (size_t)n)) + "</pre><p><a href=\"about:start\">Start</a></p></body></html>", url);
-            status_msg = "Local file (" + std::to_string(n) + " B)";
-            return;
-        }
-
-        /* HTTP / HTTPS загрузка через ядро CravgOS */
-        cravg_u32 sz = 0; int st = 0; char ct[64]; ct[0] = 0;
-        cravg_u8 *body = api->http_get(url.c_str(), &sz, &st, ct, sizeof ct);
+    void finish_http_page(const std::string &url, const cravg_u8 *body, cravg_u32 sz, int st, const char *ct) {
         if (!body || sz == 0) {
-            std::string errp = "<!DOCTYPE html><html><head><title>Connection Error</title></head><body>"
-                               "<h2>Cannot open URL</h2><p><code>" + html_escape(url) + "</code></p>"
-                               "<p>Network unreachable or TLS/HTTP error (status " + std::to_string(st) + ").</p>"
-                               "<p><a href=\"about:start\">Return to Start Page</a> &bull; <a href=\"about:demo\">Offline CSS3 Demo</a></p></body></html>";
-            set_html(errp, url);
-            status_msg = "HTTP error (status " + std::to_string(st) + ")";
+            show_net_error(url, st, nullptr);
             return;
         }
-        std::string ctype = ct;
+        std::string ctype = ct ? ct : "";
         for (char &ch : ctype) ch = (char)tolower((unsigned char)ch);
         auto ends_with = [&](const char *suf) {
             size_t sl = strlen(suf);
@@ -884,13 +862,217 @@ public:
         } else {
             set_html(std::string((const char *)body, sz), url);
         }
-        api->free(body);
-        status_msg = "HTTP " + std::to_string(st) + " (" + std::to_string(sz) + " B)";
+        page_status_msg = status_msg = "HTTP " + std::to_string(st) + " (" + std::to_string(sz) + " B)";
     }
 
-    void submit_form(FormControlEl *trigger) {
-        if (!trigger) return;
-        litehtml::element::ptr form = trigger->parent();
+    void navigate(std::string url, bool push_hist = true) {
+        cancel_fetch();
+        /* убираем пробелы по краям */
+        while (!url.empty() && isspace((unsigned char)url.front())) url.erase(url.begin());
+        while (!url.empty() && isspace((unsigned char)url.back())) url.pop_back();
+        if (url.empty()) url = "about:start";
+        if (url.find("://") == std::string::npos && url.compare(0, 6, "about:") != 0) {
+            url = (url[0] == '/' ? "file://" : "https://") + url;
+        }
+
+        cur_url = url;
+        url_buf = url;
+        url_focus = false;
+        url_sel_all = false;
+        if (push_hist) {
+            if (hist_idx + 1 < (int)hist.size()) hist.resize((size_t)(hist_idx + 1));
+            hist.push_back(url);
+            hist_idx = (int)hist.size() - 1;
+        }
+
+        if (url == "about:start") {
+            set_html(ABOUT_START_HTML, url);
+            page_status_msg = status_msg = "Start Page (litehtml 0.10)";
+            return;
+        }
+        if (url == "about:demo") {
+            set_html(ABOUT_DEMO_HTML, url);
+            page_status_msg = status_msg = "CSS3 & Cyrillic Showcase";
+            return;
+        }
+        if (url.compare(0, 10, "about:echo") == 0) {
+            std::string q = url.size() > 11 ? litehtml::url::decode(url.substr(11)) : "";
+            std::string page = "<!DOCTYPE html><html><head><title>Form Echo</title></head><body>"
+                               "<h2>Form Submitted!</h2><p>Query string: <code>" + html_escape(q) + "</code></p>"
+                               "<p><a href=\"about:demo\">&larr; Back to CSS3 Demo</a> | <a href=\"about:start\">Start Page</a></p></body></html>";
+            set_html(page, url);
+            page_status_msg = status_msg = "Form submitted";
+            return;
+        }
+        if (url.compare(0, 6, "iso://") == 0) {
+            std::string path = url.substr(6);
+            cravg_u32 sz = 0;
+            cravg_u8 *d = api->iso_read_alloc(path.c_str(), &sz);
+            if (!d) {
+                set_html("<html><body><h2>ISO9660 File Not Found</h2><p>" + html_escape(path) + "</p><p><a href=\"about:start\">Start</a></p></body></html>", url);
+                page_status_msg = status_msg = "ISO file not found";
+                return;
+            }
+            bool is_html = path.size() > 5 && (strcasecmp(path.c_str() + path.size() - 5, ".html") == 0 ||
+                                               strcasecmp(path.c_str() + path.size() - 4, ".htm") == 0);
+            std::string content((const char *)d, sz);
+            api->free(d);
+            if (is_html) set_html(content, url);
+            else set_html("<html><head><title>" + html_escape(path) + "</title></head><body><h3>ISO9660: " + html_escape(path) +
+                          "</h3><pre>" + html_escape(content) + "</pre><p><a href=\"about:start\">Start</a></p></body></html>", url);
+            page_status_msg = status_msg = "ISO9660 loaded (" + std::to_string(sz) + " B)";
+            return;
+        }
+        if (url.compare(0, 7, "file://") == 0) {
+            std::string path = url.substr(7);
+            static char fbuf[8193];
+            int n = api->fs_read(path.c_str(), fbuf, 8192);
+            if (n < 0) {
+                set_html("<html><body><h2>File Not Found</h2><p>" + html_escape(path) + "</p><p><a href=\"about:start\">Start</a></p></body></html>", url);
+                page_status_msg = status_msg = "File not found";
+                return;
+            }
+            fbuf[n] = 0;
+            bool is_html = path.size() > 5 && (strcasecmp(path.c_str() + path.size() - 5, ".html") == 0 ||
+                                               strcasecmp(path.c_str() + path.size() - 4, ".htm") == 0);
+            if (is_html) set_html(std::string(fbuf, (size_t)n), url);
+            else set_html("<html><head><title>" + html_escape(path) + "</title></head><body><h3>File: " + html_escape(path) +
+                          "</h3><pre>" + html_escape(std::string(fbuf, (size_t)n)) + "</pre><p><a href=\"about:start\">Start</a></p></body></html>", url);
+            page_status_msg = status_msg = "Local file (" + std::to_string(n) + " B)";
+            return;
+        }
+
+        /* Неблокирующий HTTP/HTTPS в WM-режиме (без фризов мыши и часов!) */
+        if (use_async && api->http_async_start && api->http_async_step) {
+            int ar = api->http_async_start(url.c_str());
+            if (ar > 0) {
+                fetch_kind = FETCH_PAGE;
+                fetch_url = url;
+                fetch_phase = "connecting";
+                fetch_rx = 0;
+                fetch_anim = 0;
+                status_msg = "Loading [connecting]  (Esc / Stop)";
+                return;
+            }
+            show_net_error(url, 0, "Network adapter unavailable (check e1000 NAT)");
+            return;
+        }
+
+        /* Синхронный HTTP/HTTPS (для CLI self-test или окружений без async API) */
+        cravg_u32 sz = 0; int st = 0; char ct[64]; ct[0] = 0;
+        cravg_u8 *body = api->http_get(url.c_str(), &sz, &st, ct, sizeof ct);
+        finish_http_page(url, body, sz, st, ct);
+        if (body) api->free(body);
+    }
+
+    int tick(cravg_u32) {
+        if (!use_async || !api->http_async_step) return 0;
+        if (fetch_kind == FETCH_NONE) {
+            if (!container.pending_css.empty()) {
+                std::string u = container.pending_css.front();
+                container.pending_css.erase(container.pending_css.begin());
+                if (api->http_async_start(u.c_str()) > 0) {
+                    fetch_kind = FETCH_CSS; fetch_url = u; fetch_phase = "css"; fetch_rx = 0;
+                    return 1;
+                }
+                sub_done++;
+                return 0;
+            }
+            if (css_updated) {
+                css_updated = false;
+                if (!last_html.empty()) set_html(last_html, cur_url, true);
+                return 1;
+            }
+            if (!container.pending_imgs.empty()) {
+                std::string u = container.pending_imgs.front();
+                container.pending_imgs.erase(container.pending_imgs.begin());
+                if (api->http_async_start(u.c_str()) > 0) {
+                    fetch_kind = FETCH_IMG; fetch_url = u; fetch_phase = "img"; fetch_rx = 0;
+                    return 1;
+                }
+                sub_done++;
+                return 0;
+            }
+            return 0;
+        }
+
+        cravg_u8 *body = nullptr; cravg_u32 sz = 0, rx = 0; int st = 0;
+        char ct[64], furl[512], ph[96];
+        ct[0] = 0; furl[0] = 0; ph[0] = 0;
+        int r = api->http_async_step(&body, &sz, &st, ct, sizeof ct, furl, sizeof furl, ph, sizeof ph, &rx);
+        if (r > 0) {
+            fetch_phase = ph[0] ? ph : "net";
+            fetch_rx = rx;
+            fetch_anim = (fetch_anim + 18) % 1000;
+            if (fetch_kind == FETCH_PAGE) {
+                status_msg = "Loading [" + fetch_phase + "]" +
+                             (rx > 0 ? (" " + std::to_string(rx / 1024u) + " KB") : "") + "  (Esc / Stop)";
+            } else {
+                status_msg = page_status_msg + "  |  " + (fetch_kind == FETCH_CSS ? "CSS " : "Img ") +
+                             std::to_string(sub_done + 1) + "/" + std::to_string(sub_total > 0 ? sub_total : 1);
+            }
+            return 1;
+        }
+
+        FetchKind done_kind = fetch_kind;
+        std::string done_url = fetch_url;
+        fetch_kind = FETCH_NONE;
+        fetch_url.clear();
+        fetch_phase.clear();
+        fetch_rx = 0;
+
+        if (r == 0) {
+            if (done_kind == FETCH_PAGE) {
+                if (furl[0]) {
+                    cur_url = furl;
+                    if (!url_focus) url_buf = cur_url;
+                    if (hist_idx >= 0 && hist_idx < (int)hist.size()) hist[(size_t)hist_idx] = cur_url;
+                }
+                finish_http_page(cur_url, body, sz, st, ct);
+            } else if (done_kind == FETCH_CSS) {
+                sub_done++;
+                if (body && st == 200 && sz > 0 && sz <= 48u * 1024u) {
+                    container.css_cache[done_url] = std::string((const char *)body, sz);
+                    css_updated = true;
+                }
+                if (container.pending_css.empty() && container.pending_imgs.empty()) status_msg = page_status_msg;
+            } else if (done_kind == FETCH_IMG) {
+                sub_done++;
+                if (body && st == 200 && sz > 0) {
+                    CachedImg ci; ci.tried = true;
+                    int sf = api->img_decode_surf(body, sz, &ci.w, &ci.h);
+                    if (sf <= 0) { sf = api->gfx_load_bmp(body, (int)sz); if (sf > 0) api->gfx_pixels(sf, &ci.w, &ci.h); }
+                    if (sf > 0) {
+                        ci.surf = sf;
+                        auto it = container.img_cache.find(done_url);
+                        if (it != container.img_cache.end() && it->second.surf > 0) api->gfx_free(it->second.surf);
+                        container.img_cache[done_url] = ci;
+                        if (doc) {
+                            doc->render((litehtml::pixel_t)(win_w - SB));
+                            doc_h = (int)doc->height();
+                            clamp_scroll();
+                        }
+                    }
+                }
+                if (container.pending_imgs.empty()) status_msg = page_status_msg;
+            }
+            if (body) api->free(body);
+        } else {
+            if (body) api->free(body);
+            if (done_kind == FETCH_PAGE) {
+                if (furl[0]) { cur_url = furl; if (!url_focus) url_buf = cur_url; }
+                show_net_error(cur_url, st, ph[0] ? ph : "Connection failed");
+            } else {
+                sub_done++;
+                if (container.pending_css.empty() && container.pending_imgs.empty()) status_msg = page_status_msg;
+            }
+        }
+        return 1;
+    }
+
+    std::string build_form_url(const litehtml::element::ptr &trigger_el) {
+        if (!trigger_el) return "";
+        litehtml::element::ptr form = trigger_el->parent();
         while (form && strcasecmp(form->get_tagName(), "form") != 0) form = form->parent();
         std::string action = form ? (form->get_attr("action") ? form->get_attr("action") : "") : "";
         if (action.empty()) action = cur_url;
@@ -906,11 +1088,19 @@ public:
                     }
                 }
             }
-        } else if (trigger->kind == "text" && !trigger->field_name.empty()) {
-            query = litehtml::url::encode(trigger->field_name) + "=" + litehtml::url::encode(trigger->value);
+        } else if (strcasecmp(trigger_el->get_tagName(), "input") == 0) {
+            FormControlEl *fc = static_cast<FormControlEl *>(trigger_el.get());
+            if (fc->kind == "text" && !fc->field_name.empty()) {
+                query = litehtml::url::encode(fc->field_name) + "=" + litehtml::url::encode(fc->value);
+            }
         }
-        std::string target = base_act + (base_act.find('?') == std::string::npos ? "?" : "&") + query;
-        navigate(target, true);
+        return base_act + (base_act.find('?') == std::string::npos ? "?" : "&") + query;
+    }
+
+    void submit_form(FormControlEl *trigger) {
+        if (!trigger) return;
+        std::string target = build_form_url(trigger->shared_from_this());
+        if (!target.empty()) navigate(target, true);
     }
 
     void clamp_scroll() {
@@ -964,7 +1154,8 @@ public:
         };
         add_btn("<", hist_idx > 0 ? 0x334155 : 0x1E293B, 1);
         add_btn(">", hist_idx + 1 < (int)hist.size() ? 0x334155 : 0x1E293B, 2);
-        add_btn("R", 0x334155, 3);
+        if (fetch_kind != FETCH_NONE) add_btn("X", 0xDC2626, 7);
+        else add_btn("R", 0x334155, 3);
         add_btn("Home", 0x334155, 4);
         add_btn("Demo", 0x0F766E, 5);
 
@@ -987,6 +1178,13 @@ public:
             }
             fp.draw_text(px, sw, sh, url_x + 4, 6, url_x + url_w - 4, 26, ui_f, url_x + 6, 7, udisp.c_str(),
                          (url_focus && url_sel_all) ? 0xFFFFFF : 0xE2E8F0);
+        }
+        if (fetch_kind != FETCH_NONE) {
+            int bar_w = w / 4;
+            if (bar_w < 60) bar_w = 60;
+            int bar_x = ((w + bar_w) * fetch_anim) / 1000 - bar_w;
+            dc.fill_rect(0, TH - 3, w, 3, 0x0F172A, 255);
+            dc.fill_rect(bar_x, TH - 3, bar_w, 3, 0x38BDF8, 255);
         }
 
         /* 2. Область документа litehtml */
@@ -1049,6 +1247,7 @@ public:
                         else if (b.act == 4) navigate("about:start", true);
                         else if (b.act == 5) navigate("about:demo", true);
                         else if (b.act == 6) navigate(url_buf, true);
+                        else if (b.act == 7) { cancel_fetch(); status_msg = "Cancelled"; }
                         return 1;
                     }
                 }
@@ -1132,6 +1331,7 @@ public:
         if (k == CRAVG_KEY_PGDN || k == ' ') { scroll_y += pg; clamp_scroll(); return 1; }
         if (k == CRAVG_KEY_HOME) { scroll_y = 0; return 1; }
         if (k == CRAVG_KEY_END) { scroll_y = doc_h; clamp_scroll(); return 1; }
+        if (k == 27 && fetch_kind != FETCH_NONE) { cancel_fetch(); status_msg = "Cancelled"; return 1; }
         if (k == 8 && hist_idx > 0) { navigate(hist[(size_t)--hist_idx], false); return 1; }
         return 0;
     }
@@ -1149,7 +1349,10 @@ void FormControlEl::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::
     int dh = (int)pos.height > 0 ? (int)pos.height : box_h;
     bool foc = (app->focused_input == this);
     int fi = app->fp.pick_face(0, kind == "submit" ? 1 : 0, 14);
-    if (kind == "submit") {
+    if (kind == "check") {
+        dc->fill_rect(dx, dy, dw, dh, 0x94A3B8, 255);
+        dc->fill_rect(dx + 1, dy + 1, dw - 2, dh - 2, 0xFFFFFF, 255);
+    } else if (kind == "submit") {
         dc->fill_rect(dx, dy, dw, dh, 0x1D4ED8, 255);
         dc->fill_rect(dx + 1, dy + 1, dw - 2, dh - 2, 0x2563EB, 255);
         if (app->fp.hdr && fi >= 0) {
@@ -1174,16 +1377,30 @@ void FormControlEl::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::
 
 bool CravgContainer::on_element_click(const litehtml::element::ptr &el) {
     if (!el || !app) return false;
-    const char *tag = el->get_tagName();
-    if (tag && (strcasecmp(tag, "input") == 0 || strcasecmp(tag, "button") == 0)) {
-        FormControlEl *fc = static_cast<FormControlEl *>(el.get());
-        if (fc->kind == "text") { app->focused_input = fc; return true; }
-        if (fc->kind == "submit") { app->submit_form(fc); return true; }
+    auto cur = el;
+    while (cur) {
+        const char *tag = cur->get_tagName();
+        if (tag && strcasecmp(tag, "input") == 0) {
+            FormControlEl *fc = static_cast<FormControlEl *>(cur.get());
+            if (fc->kind == "text") { app->focused_input = fc; return true; }
+            if (fc->kind == "submit") { pending_nav = app->build_form_url(cur); return true; }
+            return false;
+        }
+        if (tag && strcasecmp(tag, "button") == 0) {
+            const char *tp = cur->get_attr("type");
+            if (!tp || strcasecmp(tp, "submit") == 0) {
+                pending_nav = app->build_form_url(cur);
+                return true;
+            }
+            return false;
+        }
+        cur = cur->parent();
     }
     return false;
 }
 
 void cb_draw(void *st, int s, int w, int h) { static_cast<LiteWebApp *>(st)->draw(s, w, h); }
+int  cb_tick(void *st, cravg_u32 dt) { return static_cast<LiteWebApp *>(st)->tick(dt); }
 int  cb_key(void *st, int k, int m, int b) { return static_cast<LiteWebApp *>(st)->key(k, m, b); }
 int  cb_mouse(void *st, int ev, int x, int y, int btn, int wh, int) { return static_cast<LiteWebApp *>(st)->mouse(ev, x, y, btn, wh); }
 void cb_resize(void *st, int w, int h) { static_cast<LiteWebApp *>(st)->resize(w, h); }
@@ -1194,6 +1411,7 @@ void cb_close(void *st) { delete static_cast<LiteWebApp *>(st); cravg_run_dtors(
 extern "C" int cravg_main(const struct cravg_api *api, int mode, const char *args, struct cravg_app_desc *out) {
     if (mode == CRAVG_MODE_CLI) {
         LiteWebApp *app = new LiteWebApp(api);
+        app->use_async = false;
         app->navigate((args && *args) ? args : "about:demo", false);
         char msg[192];
         int nfaces = app->fp.hdr ? (int)app->fp.hdr->nfaces : 0;
@@ -1211,6 +1429,7 @@ extern "C" int cravg_main(const struct cravg_api *api, int mode, const char *arg
 
     LiteWebApp *app = new LiteWebApp(api);
     if (!app) return -1;
+    app->use_async = (api->struct_size >= sizeof(struct cravg_api) && api->http_async_start && api->http_async_step);
     app->navigate((args && *args) ? args : "about:start", true);
     strcpy(out->title, "CravgOS Web - litehtml");
     strcpy(out->class_name, "liteweb");
@@ -1218,7 +1437,7 @@ extern "C" int cravg_main(const struct cravg_api *api, int mode, const char *arg
     out->min_w = 420; out->min_h = 280;
     out->state = app;
     out->on_draw = cb_draw;
-    out->on_tick = nullptr;
+    out->on_tick = cb_tick;
     out->on_key = cb_key;
     out->on_mouse = cb_mouse;
     out->on_resize = cb_resize;

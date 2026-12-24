@@ -27,7 +27,7 @@ static void (*http_rand)(u8 *, int);
 
 struct hres {
     int status, html, body_off, body_len, truncated;   /* html: 1 - HTML, 0 - текст, -1 - бинарные данные */
-    char loc[256], url[256], ctype[48];
+    char loc[512], url[512], ctype[48];
 };
 
 static int h_len(const char *s) { int n = 0; while (s[n]) n++; return n; }
@@ -433,7 +433,7 @@ static int http_fetch(const char *url, struct hres *r) {
     return res;
 }
 static int http_get_follow(const char *url, struct hres *r) {
-    char cur[256];
+    char cur[512];
     int k = 0;
     if (!url || !url[0]) return HE_URL;
     if (!ci_prefix(url, "http://") && !ci_prefix(url, "https://")) {
@@ -448,7 +448,7 @@ static int http_get_follow(const char *url, struct hres *r) {
         r->url[k] = 0;
         if (e < 0) return e;
         if (r->status >= 300 && r->status < 400 && r->loc[0]) {
-            char nx[256];
+            char nx[512];
             if (url_resolve(cur, r->loc, nx, sizeof nx) < 0) return HE_URL;
             int same = 1;
             for (k = 0; cur[k] || nx[k]; k++) if (cur[k] != nx[k]) { same = 0; break; }
@@ -554,7 +554,7 @@ static struct {
     int in_doh, doh_k;
     u32 doh_ip;
     const char *save_accept;
-    char cur_url[256], doh_target[256], host[128], path[400], req[800];
+    char cur_url[512], doh_target[512], host[128], path[512], req[1024];
     int req_len, last_len, hdr_end, clen, is_chunked, scan;
     struct hres *res;
 } ha;
@@ -596,7 +596,7 @@ static int ha_begin_hop(const char *url, u32 known_ip) {
 #endif
     if (!ha.in_doh) {
         int k = 0;
-        while (url[k] && k < 255) { r->url[k] = url[k]; k++; }
+        while (url[k] && k < (int)sizeof(r->url) - 1) { r->url[k] = url[k]; k++; }
         r->url[k] = 0;
     }
     u32 ip = known_ip;
@@ -828,7 +828,7 @@ static int http_async_step(void) {
                 }
                 if (e < 0) return ha_fail(e);
                 if (ha.res->status >= 300 && ha.res->status < 400 && ha.res->loc[0]) {
-                    char nx[256];
+                    char nx[512];
                     if (url_resolve(ha.cur_url, ha.res->loc, nx, sizeof nx) < 0) return ha_fail(HE_URL);
                     int same = 1;
                     for (int k = 0; ha.cur_url[k] || nx[k]; k++) if (ha.cur_url[k] != nx[k]) { same = 0; break; }
