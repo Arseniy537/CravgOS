@@ -1044,6 +1044,7 @@ public:
         container.view_h = win_h - TOP_H - BH;
         std::string clean = keep_images ? html : strip_heavy_tags(html);
         last_html = clean;
+        doc.reset();
         doc = litehtml::document::createFromString(clean.c_str(), &container, MASTER_CSS);
         container.defer_net_subres = false;
         if (doc) {

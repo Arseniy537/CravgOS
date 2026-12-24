@@ -544,6 +544,42 @@ static u32 http_resolve(const char *name) {                  /* обычный D
 #define HA_DONE      8
 #define HA_ERR       9
 
+#define HA_DNS_CACHE_SZ 16
+static struct {
+    char host[128];
+    u32 ip;
+    u32 ts;
+} ha_dns_cache[HA_DNS_CACHE_SZ];
+static int ha_dns_cache_next;
+
+static u32 ha_dns_cache_get(const char *host) {
+    u32 now = ms_now();
+    for (int i = 0; i < HA_DNS_CACHE_SZ; i++) {
+        if (ha_dns_cache[i].ip && (now - ha_dns_cache[i].ts) < 120000u) {
+            int k = 0;
+            while (ha_dns_cache[i].host[k] && host[k] && h_lc(ha_dns_cache[i].host[k]) == h_lc(host[k])) k++;
+            if (!ha_dns_cache[i].host[k] && !host[k]) return ha_dns_cache[i].ip;
+        }
+    }
+    return 0;
+}
+
+static void ha_dns_cache_put(const char *host, u32 ip) {
+    if (!host || !host[0] || !ip) return;
+    int slot = -1;
+    for (int i = 0; i < HA_DNS_CACHE_SZ; i++) {
+        int k = 0;
+        while (ha_dns_cache[i].host[k] && host[k] && h_lc(ha_dns_cache[i].host[k]) == h_lc(host[k])) k++;
+        if (!ha_dns_cache[i].host[k] && !host[k]) { slot = i; break; }
+    }
+    if (slot < 0) { slot = ha_dns_cache_next; ha_dns_cache_next = (ha_dns_cache_next + 1) % HA_DNS_CACHE_SZ; }
+    int k = 0;
+    while (host[k] && k < 127) { ha_dns_cache[slot].host[k] = host[k]; k++; }
+    ha_dns_cache[slot].host[k] = 0;
+    ha_dns_cache[slot].ip = ip;
+    ha_dns_cache[slot].ts = ms_now();
+}
+
 static struct {
     int st, err, https, port, hop;
     u32 ip, t0, t_start, t_last;
@@ -556,19 +592,74 @@ static struct {
     const char *save_accept;
     char cur_url[512], doh_target[512], host[128], path[512], req[1024];
     int req_len, last_len, hdr_end, clen, is_chunked, scan;
+    /* Неблокирующая очередь отправки TCP (убирает любые 5-сек блокировки tcp_send в TLS!) */
+    u8 tx_buf[2048];
+    int tx_len, tx_off, tx_inflight, tx_try;
+    u32 tx_seq0, tx_t0;
     struct hres *res;
 } ha;
+
+#ifdef HTTP_TLS
+static int http_tls_send_nb(const u8 *d, int n) {
+    if (n <= 0) return 0;
+    if (ha.tx_len + n > (int)sizeof ha.tx_buf) {
+        if (ha.tx_off > 0) {
+            int rem = ha.tx_len - ha.tx_off;
+            for (int i = 0; i < rem; i++) ha.tx_buf[i] = ha.tx_buf[ha.tx_off + i];
+            ha.tx_len = rem; ha.tx_off = 0;
+        }
+        if (ha.tx_len + n > (int)sizeof ha.tx_buf) return -1;
+    }
+    for (int i = 0; i < n; i++) ha.tx_buf[ha.tx_len + i] = d[i];
+    ha.tx_len += n;
+    return 0;
+}
+#endif
+
+/* 1 = очередь пуста, 0 = ещё ждём ACK, -1 = ошибка */
+static int ha_tx_step(void) {
+    if (ha.tx_off >= ha.tx_len) { ha.tx_len = ha.tx_off = ha.tx_inflight = 0; return 1; }
+    if (tcp_rst || tcp_state == TCP_CLOSED) return -1;
+    u32 now = ms_now();
+    if (ha.tx_inflight == 0) {
+        int n = ha.tx_len - ha.tx_off;
+        if (n > 1400) n = 1400;
+        ha.tx_seq0 = tcp_snd_nxt;
+        tcp_emit(0x18, ha.tx_buf + ha.tx_off, n);
+        tcp_snd_nxt = ha.tx_seq0 + (u32)n;
+        ha.tx_inflight = n;
+        ha.tx_try = 1;
+        ha.tx_t0 = now;
+    }
+    net_poll();
+    if (tcp_rst || tcp_state == TCP_CLOSED) return -1;
+    if ((int)(tcp_snd_una - tcp_snd_nxt) >= 0) {
+        ha.tx_off += ha.tx_inflight;
+        ha.tx_inflight = 0;
+        if (ha.tx_off >= ha.tx_len) { ha.tx_len = ha.tx_off = 0; return 1; }
+        return 0;
+    }
+    if (now - ha.tx_t0 >= 1000u) {
+        if (++ha.tx_try > 4) { tcp_state = TCP_CLOSED; return -1; }
+        tcp_snd_nxt = ha.tx_seq0;
+        tcp_emit(0x18, ha.tx_buf + ha.tx_off, ha.tx_inflight);
+        tcp_snd_nxt = ha.tx_seq0 + (u32)ha.tx_inflight;
+        ha.tx_t0 = now;
+    }
+    return 0;
+}
 
 static void http_async_stop(void) {
     if (ha.st != HA_IDLE && ha.st != HA_DONE && ha.st != HA_ERR) {
 #ifdef HTTP_TLS
-        if (ha.https) tls_close_notify();
+        tls_up = 0; tls_closed = 1;
 #endif
         if (tcp_state == TCP_ESTAB) tcp_emit(0x11, 0, 0);
         tcp_state = TCP_CLOSED;
         if (ha.in_doh && ha.save_accept) http_accept = ha.save_accept;
     }
     ha.st = HA_IDLE; ha.in_doh = 0; ha.doh_ip = 0;
+    ha.tx_len = ha.tx_off = ha.tx_inflight = 0;
 }
 static int ha_start_doh(int k);
 static int ha_fail(int e) {
@@ -599,13 +690,14 @@ static int ha_begin_hop(const char *url, u32 known_ip) {
         while (url[k] && k < (int)sizeof(r->url) - 1) { r->url[k] = url[k]; k++; }
         r->url[k] = 0;
     }
+    ha.tx_len = ha.tx_off = ha.tx_inflight = 0;
     u32 ip = known_ip;
     if (!ip) {
         if ((ha.host[0] == '1' && ha.host[1] == '2' && ha.host[2] == '7' && ha.host[3] == '.') ||
             (ci_prefix(ha.host, "localhost") && (ha.host[9] == 0 || ha.host[9] == '.'))) {
             ip = (ngw && ((nip >> 8) == 0x0A0002u)) ? ngw : 0x7F000001u;
         } else if (!net_parse_ip(ha.host, &ip)) {
-            ip = 0;
+            ip = ha_dns_cache_get(ha.host);
         }
     }
     if (ip) {
@@ -676,6 +768,14 @@ static int http_async_step(void) {
     if (ha.st == HA_ERR) return ha.err;
     u32 slice_t0 = ms_now();
     for (;;) {
+        if (ha.tx_len > ha.tx_off) {
+            int txr = ha_tx_step();
+            if (txr < 0) return ha_fail(HE_SEND);
+            if (txr == 0) {
+                if (ms_now() - slice_t0 >= 6) break;
+                continue;
+            }
+        }
         if (ha.st == HA_DNS_ARP) {
             while (ha.dns_si < ha.dns_ns && ha.dns_gwnoarp && (ha.dns_srv[ha.dns_si] & nmask) != (nip & nmask)) ha.dns_si++;
             if (ha.dns_si >= ha.dns_ns) {
@@ -701,7 +801,7 @@ static int http_async_step(void) {
         } else if (ha.st == HA_DNS_WAIT) {
             net_poll();
             if (dns_done == 1) {
-                dns_why = 0; ha.ip = dns_ip; ha.arp_try = 0; ha.st = HA_TCP_ARP;
+                dns_why = 0; ha.ip = dns_ip; ha_dns_cache_put(ha.host, dns_ip); ha.arp_try = 0; ha.st = HA_TCP_ARP;
                 continue;
             }
             if (dns_done == 2) {
@@ -737,7 +837,7 @@ static int http_async_step(void) {
                 if (ha.https) {
                     tls_raw = tcp_buf; tls_rlen = 0; tls_rpos = 0;
                     tls_plain = http_buf; tls_pmax = http_max;
-                    tls_pump = http_tls_pump; tls_send_raw = http_tls_send; tls_dead = http_tls_dead; tls_ms = ms_now; tls_rand = http_rand;
+                    tls_pump = http_tls_pump; tls_send_raw = http_tls_send_nb; tls_dead = http_tls_dead; tls_ms = ms_now; tls_rand = http_rand;
                     if (tls_hs_begin(ha.host) < 0) { tcp_state = TCP_CLOSED; return ha_fail(HE_TLS); }
                     ha.st = HA_TLS_HS;
                     return HA_TLS_HS;
@@ -804,10 +904,11 @@ static int http_async_step(void) {
             u32 now = ms_now();
             if (http_rx_done(ha.https, ha.hdr_end, ha.clen, ha.is_chunked, rl) || now - ha.t_last > 8000 || now - ha.t_start > 40000) {
 #ifdef HTTP_TLS
-                if (ha.https) tls_close_notify();
+                tls_up = 0; tls_closed = 1;
 #endif
                 if (tcp_state == TCP_ESTAB) tcp_emit(0x11, 0, 0);
                 tcp_state = TCP_CLOSED;
+                ha.tx_len = ha.tx_off = ha.tx_inflight = 0;
                 int e = http_finish_resp(ha.res, ha.https, ha.hdr_end, ha.clen);
                 if (ha.in_doh) {
                     static const u32 who[2] = { 0x08080808u, 0x01010101u };
