@@ -120,7 +120,7 @@ end
 gfx.close()
 CWM = nil
 
-@@ cwm-act 6777
+@@ cwm-act 7397
 --lua
 -- cwm-act - actions for key and mouse bindings and rc.xml templates (module of cravgwm)
 return function(W)
@@ -183,6 +183,17 @@ return function(W)
   end
   function A.Execute(c, a) W.run(a.command or a.execute) end
   function A.Exit() W.quit = true end
+  function A.Reboot() if os.reboot then os.reboot() end end
+  function A.Poweroff() if os.poweroff then os.poweroff() end end
+  function A.Screenshot()
+    if not gfx.save_shot then return end
+    if not fs.exists("/home") then fs.mkdir("/home") end
+    local p = "/home/shot_" .. U.clock("%H%M%S") .. ".bmp"
+    local sz = gfx.save_shot(p)
+    W.log(sz and ("Saved screenshot: " .. p) or "Screenshot failed")
+  end
+  function A.SnapLeft(c) A.MoveResizeTo(c, {x = "0%", y = "0%", width = "50%", height = "100%"}) end
+  function A.SnapRight(c) A.MoveResizeTo(c, {x = "50%", y = "0%", width = "50%", height = "100%"}) end
   function A.Reconfigure() if W.menu and W.menu.reload then W.menu.reload() end W.reconf = true end
   function A.Close(c) if c.w then W.close(c.w) end end
   function A.Raise(c) if c.w then W.raise(c.w) end end
@@ -365,7 +376,7 @@ return function(W)
   end
 end
 
-@@ cwm-conf 7782
+@@ cwm-conf 7918
 --lua
 -- cwm-conf - reads /etc/cravgwm/rc.xml (module of cravgwm)
 return function(W)
@@ -417,7 +428,9 @@ return function(W)
       {"W-d", "Execute", "cravgrun"}, {"W-r", "Execute", "cravgrun"}, {"W-e", "Execute", "cravgfm"},
       {"W-g", "Execute", "cravgedit"}, {"W-p", "Execute", "cravgpaint"},
       {"W-w", "Execute", "cravgweb"}, {"W-b", "Execute", "cravgnative /bin/liteweb.elf"}, {"W-c", "Execute", "cravgconf"},
-      {"A-Tab", "NextWindow"}, {"C-A-BackSpace", "Exit"}, {"W-m", "ToggleMaximize"}
+      {"A-Tab", "NextWindow"}, {"C-A-BackSpace", "Exit"}, {"W-m", "ToggleMaximize"},
+      {"W-Left", "SnapLeft"}, {"W-Right", "SnapRight"}, {"W-Up", "ToggleMaximize"},
+      {"W-Down", "Iconify"}, {"W-s", "Screenshot"}
     }) do add_k(cfg, b[1], {{name = b[2], a = b[3] and {command = b[3]} or {}}}) end
     for i = 1, 4 do
       add_k(cfg, "W-" .. i, {{name = "GoToDesktop", a = {to = tostring(i)}}})

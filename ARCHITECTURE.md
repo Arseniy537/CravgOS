@@ -1,4 +1,4 @@
-# Архитектура Cravgos 0.13.0 (`x86_64`)
+# Архитектура Cravgos 0.14.0 (`x86_64`)
 
 ## 1. Загрузка и карта памяти
 
@@ -28,7 +28,8 @@
 | [kernel.c](kernel.c) | Точка входа `kmain()`, прерывания/IDT, клавиатура/мышь, PCI, шелл, команды, классический `gui` и клей между подсистемами |
 | [fs.h](fs.h) | Динамическая иерархическая RAMFS в `kheap` (`256` узлов, имена до 47 символов, **безлимитный размер файлов**) |
 | [storage.h](storage.h), [fat32.h](fat32.h) | ATA PIO (Master/Slave), PCI SATA **AHCI DMA**, `CravgFS v3` (с миграцией v2), чтение/запись **FAT32** (`/mnt/fat`, `fatls`/`fatget`/`fatput`), `/etc/fstab` и инсталлятор |
-| [audio.h](audio.h) | Драйверы звука (Intel AC'97 PCI DMA, Sound Blaster 16 ISA, PC Speaker PIT), программный PCM-микшер 48 кГц, декодер WAV, проигрыватель видео/аудио `.cva` и генератор демо-клипов |
+| [audio.h](audio.h) | Драйверы звука (**Intel HD Audio HDA**, Intel AC'97, Sound Blaster 16, PC Speaker PIT), программный PCM-микшер 48 кГц, декодер WAV, проигрыватель видео/аудио `.cva` |
+| [acpi.h](acpi.h), [nic.h](nic.h) | ACPI (`RSDP`/`RSDT`/`XSDT`/`FADT`/`DSDT _S5_`, `poweroff`, `0xCF9`/ACPI reboot) и мульти-драйвер Ethernet (**Intel e1000/e1000e**, **Realtek RTL8139**, **RTL8168/8169/8111**, **VirtIO-Net**) |
 | [net.h](net.h), [crypto.h](crypto.h), [tls.h](tls.h) | Ethernet e1000, ARP, IPv4, UDP/DHCP/DNS, TCP, SHA-256/HMAC/AES-GCM/X25519, TLS 1.2 |
 | [http.h](http.h), [html.h](html.h), [image.h](image.h) | HTTP/1.0 + HTTPS + редиректы + бинарные загрузки, HTML-рендерер, потоковые декодеры PNG/JPEG/GIF + экспорт BMP |
 | [gfx.h](gfx.h), [fbcon.h](fbcon.h), [luagfx.h](luagfx.h) | Композитные поверхности ARGB, консоль поверх фреймбуфера (`fbcon`), мосты Lua `gfx.*`, `web.*`, `audio.*`, `os.*` |

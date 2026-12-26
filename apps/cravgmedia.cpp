@@ -152,22 +152,27 @@ struct MediaApp {
     }
 
     void render_cva_frame(int fidx) {
+        static const uint32_t cva_pal[16] = {
+            0xFF0A0E18, 0xFF1D4ED8, 0xFF22AA44, 0xFF0EA5E9, 0xFFCC3333, 0xFF9333EA, 0xFFD97706, 0xFFCBD5E1,
+            0xFF334155, 0xFF38BDF8, 0xFF4ADE80, 0xFF22D3EE, 0xFFF87171, 0xFFE879F9, 0xFFFACC15, 0xFFFFFFFF
+        };
         if (!raw_data || vid_surf <= 0 || vid_w <= 0 || vid_h <= 0 || fidx < 0 || fidx >= cva_frames) return;
-        uint32_t fsz = (uint32_t)vid_w * (uint32_t)vid_h * 2u;
-        uint32_t off = cva_vid_off + (uint32_t)fidx * fsz;
-        if (off + fsz > raw_len) return;
+        uint32_t tab_pos = cva_vid_off + (uint32_t)fidx * 4u;
+        if (tab_pos + 4u > raw_len) return;
+        uint32_t off = rd32le(raw_data + tab_pos);
+        if (off >= raw_len) return;
         int sw = 0, sh = 0;
         uint32_t *dst = api->gfx_pixels(vid_surf, &sw, &sh);
         if (!dst || sw != vid_w || sh != vid_h) return;
-        const uint8_t *src = raw_data + off;
-        int tot = vid_w * vid_h;
-        for (int i = 0; i < tot; i++) {
-            uint16_t p = rd16le(src + i * 2);
-            uint32_t r = ((p >> 11) & 31) * 255 / 31;
-            uint32_t g = ((p >> 5) & 63) * 255 / 63;
-            uint32_t b = (p & 31) * 255 / 31;
-            dst[i] = 0xFF000000U | (r << 16) | (g << 8) | b;
+        uint32_t need = (uint32_t)vid_w * (uint32_t)vid_h;
+        uint32_t out = 0, p = off;
+        while (out < need && p + 1u < raw_len) {
+            uint32_t run = raw_data[p++];
+            uint32_t col = cva_pal[raw_data[p++] & 15u];
+            if (!run) run = 1;
+            while (run-- && out < need) dst[out++] = col;
         }
+        while (out < need) dst[out++] = cva_pal[0];
     }
 
     bool load_media(const char *path, bool auto_play) {
@@ -194,24 +199,36 @@ struct MediaApp {
             parse_wav_meta(wav_data, wav_len);
             snprintf(cur_info, sizeof cur_info, "WAV PCM | %d Hz | %d ch | %d-bit", aud_rate, aud_ch, aud_bits);
         }
-        // 2. CVA1 (CravgOS Video/Audio)
-        else if (sz >= 24 && memcmp(buf, "CVA1", 4) == 0) {
+        // 2. CVA1 (CravgOS Video/Audio: 16B header + ftab + RLE frames + 8-bit PCM tail)
+        else if (sz >= 20 && memcmp(buf, "CVA1", 4) == 0) {
             int cw = rd16le(buf + 4), ch = rd16le(buf + 6), cfps = rd16le(buf + 8), cnf = rd16le(buf + 10);
-            uint32_t wav_off = rd32le(buf + 12), wav_sz = rd32le(buf + 16);
-            if (cw > 0 && ch > 0 && cw <= 640 && ch <= 480 && cnf > 0) {
+            int crate = rd16le(buf + 12), cpcm = rd16le(buf + 14);
+            if (cw >= 8 && ch >= 8 && cw <= 320 && ch <= 240 && cnf > 0 && cnf <= 600 &&
+                16u + (uint32_t)cnf * 4u <= sz) {
                 kind = MK_CVA;
-                vid_w = cw; vid_h = ch; cva_fps = cfps > 0 ? cfps : 12;
+                vid_w = cw; vid_h = ch; cva_fps = cfps > 0 ? cfps : 10;
                 fps_x100 = cva_fps * 100;
-                cva_frames = cnf; cva_cur_frame = 0; cva_vid_off = 20;
+                cva_frames = cnf; cva_cur_frame = 0; cva_vid_off = 16;
                 vid_surf = api->gfx_surface(vid_w, vid_h);
                 render_cva_frame(0);
-                if (wav_sz >= 44 && wav_off + wav_sz <= sz) {
-                    wav_data = buf + wav_off; wav_len = wav_sz; wav_owned_separately = false;
-                    parse_wav_meta(wav_data, wav_len);
+                if (cpcm > 0 && crate >= 4000 && (uint32_t)cpcm < sz) {
+                    const uint8_t *pcm8 = buf + (sz - (uint32_t)cpcm);
+                    int16_t *pcm16 = (int16_t *)malloc((size_t)cpcm * sizeof(int16_t));
+                    if (pcm16) {
+                        for (int i = 0; i < cpcm; i++) pcm16[i] = (int16_t)(((int)pcm8[i] - 128) << 8);
+                        uint32_t wl = 0;
+                        uint8_t *wb = mdec_pack_wav16(pcm16, (uint32_t)cpcm, crate, 1, &wl);
+                        free(pcm16);
+                        if (wb && wl >= 44) {
+                            wav_data = wb; wav_len = wl; wav_owned_separately = true;
+                            parse_wav_meta(wav_data, wav_len);
+                        }
+                    }
                 }
                 uint32_t vdur = (uint32_t)((uint64_t)cva_frames * 1000ULL / (uint64_t)cva_fps);
                 if (vdur > dur_ms) dur_ms = vdur;
-                snprintf(cur_info, sizeof cur_info, "CVA1 Video | %dx%d @ %d fps | %d frames", vid_w, vid_h, cva_fps, cva_frames);
+                snprintf(cur_info, sizeof cur_info, "CVA1 Video | %dx%d @ %d fps | %d frames%s",
+                         vid_w, vid_h, cva_fps, cva_frames, wav_data ? " + Audio" : "");
             }
         }
         // 3. OGG Vorbis

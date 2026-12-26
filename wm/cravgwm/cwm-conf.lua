@@ -49,7 +49,9 @@ return function(W)
       {"W-d", "Execute", "cravgrun"}, {"W-r", "Execute", "cravgrun"}, {"W-e", "Execute", "cravgfm"},
       {"W-g", "Execute", "cravgedit"}, {"W-p", "Execute", "cravgpaint"},
       {"W-w", "Execute", "cravgweb"}, {"W-b", "Execute", "cravgnative /bin/liteweb.elf"}, {"W-c", "Execute", "cravgconf"},
-      {"A-Tab", "NextWindow"}, {"C-A-BackSpace", "Exit"}, {"W-m", "ToggleMaximize"}
+      {"A-Tab", "NextWindow"}, {"C-A-BackSpace", "Exit"}, {"W-m", "ToggleMaximize"},
+      {"W-Left", "SnapLeft"}, {"W-Right", "SnapRight"}, {"W-Up", "ToggleMaximize"},
+      {"W-Down", "Iconify"}, {"W-s", "Screenshot"}
     }) do add_k(cfg, b[1], {{name = b[2], a = b[3] and {command = b[3]} or {}}}) end
     for i = 1, 4 do
       add_k(cfg, "W-" .. i, {{name = "GoToDesktop", a = {to = tostring(i)}}})

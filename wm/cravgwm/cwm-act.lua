@@ -60,6 +60,17 @@ return function(W)
   end
   function A.Execute(c, a) W.run(a.command or a.execute) end
   function A.Exit() W.quit = true end
+  function A.Reboot() if os.reboot then os.reboot() end end
+  function A.Poweroff() if os.poweroff then os.poweroff() end end
+  function A.Screenshot()
+    if not gfx.save_shot then return end
+    if not fs.exists("/home") then fs.mkdir("/home") end
+    local p = "/home/shot_" .. U.clock("%H%M%S") .. ".bmp"
+    local sz = gfx.save_shot(p)
+    W.log(sz and ("Saved screenshot: " .. p) or "Screenshot failed")
+  end
+  function A.SnapLeft(c) A.MoveResizeTo(c, {x = "0%", y = "0%", width = "50%", height = "100%"}) end
+  function A.SnapRight(c) A.MoveResizeTo(c, {x = "50%", y = "0%", width = "50%", height = "100%"}) end
   function A.Reconfigure() if W.menu and W.menu.reload then W.menu.reload() end W.reconf = true end
   function A.Close(c) if c.w then W.close(c.w) end end
   function A.Raise(c) if c.w then W.raise(c.w) end end

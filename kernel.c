@@ -270,7 +270,12 @@ static void mouse_byte(u8 b) {
     if (mpkt[0] & 0x20) dy -= 256;
     if (mpkt[0] & 0xC0) dx = dy = 0;
     int wheel = 0;
-    if (mouse_wheel_mode) { wheel = mpkt[3] & 15; if (wheel & 8) wheel -= 16; }
+    if (mouse_wheel_mode) {
+        wheel = mpkt[3] & 15;
+        if (wheel & 8) wheel -= 16;
+        /* Защита от рассинхронизации на реальных тачпадах/мышах */
+        if (mpkt[3] & 0xF0) { wheel = 0; mpi = 0; }
+    }
     mxa += dx; mya -= dy;
     int ox = mx, oy = my;
     while (mxa >= 8) { mx++; mxa -= 8; }
@@ -467,6 +472,7 @@ static void pci_write(u32 bus, u32 dev, u32 fn, u32 off, u32 v);
 /* ---------- fastfetch ---------- */
 static int nic_ok;
 static u32 nic_id;
+static const char *nic_driver_name(void);
 static void cpu_name(char *out) {      /* out: минимум 49 байт, выровнен по 4 */
     u32 a, b, c, d, *p = (u32 *)out;
     cpuid(0x80000000u, &a, &b, &c, &d);
@@ -647,7 +653,7 @@ static void fetch(void) {
             kv_c("Memory", "", keyc, valc); put_mib(used); puts(" MiB / "); putu(mem); puts(" MiB (");
             putu(mem ? used * 100 / (mem * 1024) : 0); puts("% used)");
             break; }
-        case 9: kv_c("Network", "", keyc, valc); if (nic_ok) { puts("e1000 "); putip(nip); } else puts("none"); break;
+        case 9: kv_c("Network", "", keyc, valc); if (nic_ok) { puts(nic_driver_name()); putc(' '); putip(nip); } else puts("none"); break;
         case 10:
             kv_c("Files", ata_present ? "ATA Disk, " : "RAMFS, ", keyc, valc);
             putu(ffiles); puts(" files, "); putu(fbytes / 1024); puts(" KiB used");
@@ -812,6 +818,8 @@ static void pci_write(u32 bus, u32 dev, u32 fn, u32 off, u32 v) {
     outl(0xCFC, v);
 }
 #include "audio.h"
+#include "acpi.h"
+#include "nic.h"
 static void tone(u32 hz, u32 ms) {
     audio_tone_nb(hz, ms);
     delay_ms(ms);
@@ -832,121 +840,43 @@ static void lspci(void) {
                 u32 id = pci_read(b, d, f, 0);
                 if ((id & 0xFFFF) == 0xFFFF) continue;
                 u32 cl = pci_read(b, d, f, 8) >> 16;
+                u32 pif = (pci_read(b, d, f, 8) >> 8) & 0xFFu;
                 puthex(b, 2); putc(':'); puthex(d, 2); putc('.'); putu(f);
                 puts("  "); puthex(id & 0xFFFF, 4); putc(':'); puthex(id >> 16, 4);
                 puts("  class "); puthex(cl >> 8, 2); putc(':'); puthex(cl & 0xFF, 2);
                 switch (cl >> 8) {
-                    case 1: puts(" storage"); break;
+                    case 1:
+                        if ((cl & 0xFF) == 6) puts(" SATA/AHCI");
+                        else if ((cl & 0xFF) == 8) puts(" NVMe");
+                        else if ((cl & 0xFF) == 1) puts(" IDE");
+                        else puts(" storage");
+                        break;
                     case 2:
                         puts(" NETWORK");
                         if ((id & 0xFFFF) == 0x8086) puts(" (Intel)");
                         else if ((id & 0xFFFF) == 0x10EC) puts(" (Realtek)");
+                        else if ((id & 0xFFFF) == 0x1AF4) puts(" (VirtIO)");
                         break;
                     case 3: puts(" display"); break;
+                    case 4:
+                        if ((cl & 0xFF) == 3) puts(" AUDIO (Intel HDA)");
+                        else if ((cl & 0xFF) == 1) puts(" AUDIO (AC97)");
+                        else puts(" multimedia");
+                        break;
                     case 6: puts(" bridge"); break;
+                    case 0x0C:
+                        if ((cl & 0xFF) == 3) {
+                            if (pif == 0x30) puts(" USB (xHCI)");
+                            else if (pif == 0x20) puts(" USB (EHCI)");
+                            else if (pif == 0x10) puts(" USB (OHCI)");
+                            else puts(" USB (UHCI)");
+                        } else puts(" serial-bus");
+                        break;
                 }
                 putc('\n');
             }
         }
     }
-}
-
-#define E1000_RX 32
-#define E1000_TX 32
-struct rxd { u32 lo, hi; u16 len, csum; u8 status, err; u16 spec; } __attribute__((packed));
-struct txd { u32 lo, hi; u16 len; u8 cso, cmd, status, css; u16 spec; } __attribute__((packed));
-static volatile struct rxd rxr[E1000_RX] __attribute__((aligned(128)));
-static volatile struct txd txr[E1000_TX] __attribute__((aligned(128)));
-static u8 rxbuf[E1000_RX][2048] XBSS __attribute__((aligned(128)));
-static u8 txbuf[E1000_TX][2048] XBSS __attribute__((aligned(128)));
-static volatile u32 *nicm;
-static u32 rx_cur, tx_cur;
-static u32 nr(u32 reg) { return nicm[reg / 4]; }
-static void nw(u32 reg, u32 v) { nicm[reg / 4] = v; }
-
-static int e1000_send(const u8 *d, int len) {
-    volatile struct txd *t = &txr[tx_cur];
-    if (len > 2040) return -1;
-    for (u32 spin = 0; !(t->status & 1); spin++) if (spin > 3000000u) return -1;
-    for (int i = 0; i < len; i++) txbuf[tx_cur][i] = d[i];
-    t->lo = (u32)(uintptr_t)txbuf[tx_cur]; t->hi = (u32)((uintptr_t)txbuf[tx_cur] >> 32); t->len = len;
-    t->cso = 0; t->cmd = 0x0B; t->status = 0; t->css = 0; t->spec = 0;   /* EOP | IFCS | RS */
-    tx_cur = (tx_cur + 1) % E1000_TX;
-    __asm__ volatile("mfence" : : : "memory");
-    nw(0x3818, tx_cur);
-    return 0;
-}
-static int e1000_recv(u8 *buf, int max) {
-    volatile struct rxd *r = &rxr[rx_cur];
-    if (!(r->status & 1)) return 0;
-    int len = r->len;
-    if (len > max) len = max;
-    for (int i = 0; i < len; i++) buf[i] = rxbuf[rx_cur][i];
-    r->lo = (u32)(uintptr_t)rxbuf[rx_cur];
-    r->hi = (u32)((uintptr_t)rxbuf[rx_cur] >> 32);
-    r->status = 0;
-    __asm__ volatile("mfence" : : : "memory");
-    nw(0x2818, rx_cur);
-    rx_cur = (rx_cur + 1) % E1000_RX;
-    return len;
-}
-static int e1000_init(void) {
-    u32 b, d, f = 0;
-    for (b = 0; b < 32; b++) {
-        if (b > 0 && (pci_read(b, 0, 0, 0) & 0xFFFF) == 0xFFFF) continue;
-        for (d = 0; d < 32; d++) {
-            if ((pci_read(b, d, 0, 0) & 0xFFFF) == 0xFFFF) continue;
-            int nfn = ((pci_read(b, d, 0, 0x0C) >> 16) & 0x80) ? 8 : 1;
-            for (f = 0; f < (u32)nfn; f++) {
-                u32 id = pci_read(b, d, f, 0);
-                u32 dev = id >> 16, ven = id & 0xFFFF;
-                if (ven == 0x8086 && (dev == 0x100E || dev == 0x100F || dev == 0x1004 || dev == 0x100C ||
-                                      dev == 0x107C || dev == 0x107D || dev == 0x10D3 || dev == 0x10F5 ||
-                                      dev == 0x1502 || dev == 0x1503 || dev == 0x153A || dev == 0x153B ||
-                                      dev == 0x15B7 || dev == 0x15B8 || dev == 0x1539)) {
-                    nic_id = id;
-                    goto found;
-                }
-            }
-        }
-    }
-    return 0;
-found:
-    pci_write(b, d, f, 4, pci_read(b, d, f, 4) | 7);          /* I/O, память, bus master */
-    u32 bar = pci_read(b, d, f, 0x10) & ~0xFu;
-    if (!bar) return 0;
-    nicm = (volatile u32 *)(uintptr_t)bar;
-    nw(0x00D8, 0xFFFFFFFFu);                                    /* IMC: все прерывания выкл */
-    nw(0x0000, nr(0) | (1u << 26));                             /* сброс */
-    for (u32 spin = 0; (nr(0) & (1u << 26)) && spin < 1000000u; spin++) ;
-    delay_ms(20);
-    nw(0x00D8, 0xFFFFFFFFu); nr(0x00C0);
-    nw(0x0000, (nr(0) | (1u << 6) | (1u << 5)) & ~((1u << 3) | (1u << 7) | (1u << 30) | (1u << 31)));
-    u32 ral = nr(0x5400), rah = nr(0x5404);
-    if (!ral && !(rah & 0xFFFF)) {                              /* MAC из EEPROM */
-        u16 w[3];
-        for (u32 i = 0; i < 3; i++) {
-            nw(0x0014, (i << 8) | 1);
-            u32 v = 0;
-            for (u32 spin = 0; spin < 100000u; spin++) { v = nr(0x0014); if (v & 0x10) break; }
-            w[i] = v >> 16;
-        }
-        ral = w[0] | ((u32)w[1] << 16); rah = w[2];
-    }
-    nmac[0] = ral; nmac[1] = ral >> 8; nmac[2] = ral >> 16; nmac[3] = ral >> 24;
-    nmac[4] = rah; nmac[5] = rah >> 8;
-    nw(0x5400, ral); nw(0x5404, (rah & 0xFFFF) | (1u << 31));
-    for (u32 i = 0; i < 128; i++) nw(0x5200 + i * 4, 0);        /* MTA */
-    for (u32 i = 0; i < E1000_RX; i++) { rxr[i].lo = (u32)(uintptr_t)rxbuf[i]; rxr[i].hi = (u32)((uintptr_t)rxbuf[i] >> 32); rxr[i].status = 0; }
-    nw(0x2800, (u32)(uintptr_t)rxr); nw(0x2804, (u32)((uintptr_t)rxr >> 32)); nw(0x2808, E1000_RX * 16);
-    nw(0x2810, 0); nw(0x2818, E1000_RX - 1); rx_cur = 0;
-    nw(0x0100, (1u << 1) | (1u << 15) | (1u << 26));            /* EN | BAM | SECRC, буфер 2048 */
-    for (u32 i = 0; i < E1000_TX; i++) { txr[i].lo = 0; txr[i].hi = 0; txr[i].status = 1; }
-    nw(0x3800, (u32)(uintptr_t)txr); nw(0x3804, (u32)((uintptr_t)txr >> 32)); nw(0x3808, E1000_TX * 16);
-    nw(0x3810, 0); nw(0x3818, 0); tx_cur = 0;
-    nw(0x0400, (1u << 1) | (1u << 3) | (0x0Fu << 4) | (0x40u << 12));
-    nw(0x0410, 0x0060200A);
-    return 1;
 }
 
 /* ---------- Буфер обмена + VirtualBox VMMDev Shared Clipboard ---------- */
@@ -1255,7 +1185,7 @@ static char *tok(char **s) {
 }
 static int need_nic(void) {
     if (nic_ok) return 1;
-    puts("No supported network card (Intel e1000). Run 'lspci'.\n"
+    puts("No supported network card (e1000/RTL8139/RTL8169/VirtIO). Run 'lspci'.\n"
          "VirtualBox: Settings > Network > Adapter Type = Intel PRO/1000 MT Desktop.\n");
     return 0;
 }
@@ -1298,7 +1228,8 @@ static void cmd_ifconfig(void) {
     if (!need_nic()) return;
     puts("e1000  PCI "); puthex(nic_id & 0xFFFF, 4); putc(':'); puthex(nic_id >> 16, 4); putc('\n');
     puts("  MAC     "); putmac(nmac); putc('\n');
-    puts("  link    "); puts((nr(0x0008) & 2) ? "up\n" : "DOWN (check VM network settings)\n");
+    puts("  driver  "); puts(nic_driver_name()); putc('\n');
+    puts("  link    "); puts(nic_link_up() ? "up\n" : "DOWN (check VM network settings)\n");
     puts("  config  "); puts(net_dhcp_ok ? "DHCP\n" : "defaults (VirtualBox NAT 10.0.2.x) - run 'dhcp' on a bridged/real network\n");
     puts("  ip      "); putip(nip); putc('\n');
     puts("  mask    "); putip(nmask); putc('\n');
@@ -1378,7 +1309,7 @@ static void cmd_netdiag(void) {
     u32 cand[6] = { ndns, ngw, 0x0A000203u, 0x4D580808u, 0x08080808u, 0x01010101u };
     puts("== network self-test ==\n");
     puts("ip "); putip(nip); puts("  mask "); putip(nmask); puts("  gateway "); putip(ngw); puts("  dns "); putip(ndns); putc('\n');
-    puts("link "); puts((nr(0x0008) & 2) ? "up" : "DOWN"); puts("   config "); puts(net_dhcp_ok ? "DHCP" : "defaults"); putc('\n');
+    puts("link "); puts(nic_link_up() ? "up" : "DOWN"); puts("   config "); puts(net_dhcp_ok ? "DHCP" : "defaults"); putc('\n');
     puts("gateway ARP : ");
     const u8 *m = ngw ? net_mac_for(ngw) : 0;
     if (m) { putmac(m); putc('\n'); } else puts("FAILED - the gateway did not answer ARP\n");
@@ -1979,7 +1910,7 @@ static void br_load(const char *url, int push) {
         }
     } else {
         if (!nic_ok) {
-            br_page_error("No supported network card (Intel e1000). In VirtualBox set Adapter Type = Intel PRO/1000 MT Desktop.", br_url);
+            br_page_error("No supported network card (e1000/RTL8139/RTL8169/VirtIO). Check VirtualBox NIC settings.", br_url);
             br_say("No network"); ui_drop_events(); br_dirty = 1; return;
         }
         if (!net_conf_done) { br_say("Configuring the network (DHCP)..."); br_dirty = 1; br_draw(); net_autoconf(0); }
@@ -2531,7 +2462,7 @@ static void cmd_gui(void) {
 
                 char netinfo[64]; int nn = 0; netinfo[0] = 0;
                 h_apnd(netinfo, &nn, sizeof netinfo, "Network: Intel e1000 ");
-                h_apnd(netinfo, &nn, sizeof netinfo, (nr(0x0008) & 2) ? "[ONLINE]" : "[OFFLINE]");
+                h_apnd(netinfo, &nn, sizeof netinfo, nic_link_up() ? "[ONLINE]" : "[OFFLINE]");
                 put_clip(win_x + 3, win_y + 5, netinfo, win_w - 6, th->dlg);
 
                 char fsinfo[64]; int fn = 0; fsinfo[0] = 0;
@@ -2761,7 +2692,7 @@ static void cmd_netmgr(char *args) {
     bx_mid(68);
     char sbuf[64]; int sn = 0; sbuf[0] = 0;
     h_apnd(sbuf, &sn, sizeof sbuf, "Adapter: Intel Gigabit e1000 / 802.11  ");
-    h_apnd(sbuf, &sn, sizeof sbuf, (nr(0x0008) & 2) ? "[ONLINE]" : "[OFFLINE]");
+    h_apnd(sbuf, &sn, sizeof sbuf, nic_link_up() ? "[ONLINE]" : "[OFFLINE]");
     bx_row("STATUS   ", sbuf, 68);
     sn = 0; sbuf[0] = 0;
     h_apnd(sbuf, &sn, sizeof sbuf, "SSID: ");
@@ -3083,7 +3014,7 @@ static int web_c_open(const char *url, char *furl, int fumax, char *title, int t
         return 1;
     }
     if (!nic_ok) {
-        web_scpy(err, emax, "No supported network card (Intel e1000)");
+        web_scpy(err, emax, "No supported network card (e1000/RTL8139/RTL8169/VirtIO)");
         return 0;
     }
     u32 t0 = now_ms();
@@ -3163,7 +3094,7 @@ static int web_c_start(const char *url, char *err, int emax) {
     ws_img_k = 0; ws_img_phase = 0; ws_t0 = now_ms();
     if (streq(u, "about:start") || ci_prefix(u, "file://")) { ws_state = WS_LOCAL; return 1; }
     if (!nic_ok) {
-        web_scpy(ws_err, sizeof ws_err, "No supported network card (Intel e1000)");
+        web_scpy(ws_err, sizeof ws_err, "No supported network card (e1000/RTL8139/RTL8169/VirtIO)");
         web_scpy(err, emax, ws_err);
         ws_state = WS_ERR;
         return 0;
@@ -3991,6 +3922,10 @@ static const struct cravg_api cravg_kernel_api = {
 #define OS_KBD_LAYOUT abi_kbd_layout
 #define OS_NET_STATUS kern_net_status
 #define NATIVE_TAKE_LAUNCH kern_take_launch
+#define OS_POWEROFF poweroff
+#define GX_SAVE_SHOT kern_save_shot_bmp
+static void poweroff(void);
+static int kern_save_shot_bmp(const char *path);
 
 #define LUA_HEAP_SIZE (384 * 1024)
 #define LUA_HEAP_ATTR XBSS
@@ -4244,9 +4179,51 @@ static void boot_splash(void) {
 
 static void reboot(void) {
     audio_stop();
-    while (inb(0x64) & 2) ;
-    outb(0x64, 0xFE);
-    for (;;) __asm__ volatile("hlt");
+    if (ata_present && !disk_loading) disk_save();
+    acpi_hw_reboot();
+}
+static void poweroff(void) {
+    audio_stop();
+    if (ata_present && !disk_loading) disk_save();
+    acpi_poweroff();
+}
+static int kern_save_shot_bmp(const char *path) {
+    if (!gx_ok || !gx_s[0].used || !gx_s[0].px || gx_w <= 0 || gx_h <= 0) return -1;
+    int ow = gx_w, oh = gx_h;
+    if (ow > 640) { oh = oh * 640 / ow; ow = 640; }
+    if (oh > 480) { ow = ow * 480 / oh; oh = 480; }
+    int stride = (ow * 3 + 3) & ~3;
+    u32 img_sz = (u32)stride * (u32)oh;
+    u32 total = 54u + img_sz;
+    u8 *bmp = (u8 *)kmalloc(total);
+    if (!bmp) return -2;
+    for (u32 i = 0; i < 54u; i++) bmp[i] = 0;
+    bmp[0] = 'B'; bmp[1] = 'M';
+    bmp[2] = (u8)total; bmp[3] = (u8)(total >> 8); bmp[4] = (u8)(total >> 16); bmp[5] = (u8)(total >> 24);
+    bmp[10] = 54; bmp[14] = 40;
+    bmp[18] = (u8)ow; bmp[19] = (u8)(ow >> 8);
+    bmp[22] = (u8)oh; bmp[23] = (u8)(oh >> 8);
+    bmp[26] = 1; bmp[28] = 24;
+    bmp[34] = (u8)img_sz; bmp[35] = (u8)(img_sz >> 8); bmp[36] = (u8)(img_sz >> 16); bmp[37] = (u8)(img_sz >> 24);
+    const u32 *src = gx_s[0].px;
+    for (int y = 0; y < oh; y++) {
+        int sy = (int)((u64)y * (u64)gx_h / (u64)oh);
+        u8 *row = bmp + 54u + (u32)(oh - 1 - y) * (u32)stride;
+        for (int x = 0; x < ow; x++) {
+            int sx = (int)((u64)x * (u64)gx_w / (u64)ow);
+            u32 px = src[sy * gx_w + sx];
+            row[x * 3 + 0] = (u8)(px & 0xFFu);
+            row[x * 3 + 1] = (u8)((px >> 8) & 0xFFu);
+            row[x * 3 + 2] = (u8)((px >> 16) & 0xFFu);
+        }
+        for (int p = ow * 3; p < stride; p++) row[p] = 0;
+    }
+    int fi = fs_resolve(path);
+    if (fi < 0) fi = fs_create(path, 0);
+    int ok = (fi >= 0 && !fsn[fi].dir && fs_write(fi, (const char *)bmp, (int)total, 0) == (int)total);
+    kfree(bmp);
+    if (ok) fs_sync();
+    return ok ? (int)total : -3;
 }
 static int stor_install_pkg(const char *name) {
     if (!name || !*name) return 0;
@@ -4397,6 +4374,45 @@ static void cmd_play(char *args) {
         return;
     }
     puts("play: unsupported format (use PCM .wav, .cva, or 'play demo')\n");
+}
+static void cmd_hwinfo(void) {
+    char cpu[52]; cpu_name(cpu);
+    u32 a, b, c, d;
+    cpuid(1, &a, &b, &c, &d);
+    puts("=== CravgOS " CRAVGOS_VERSION " Hardware Info ===\n");
+    puts("CPU     : "); puts(cpu); puts("\nFeatures:");
+    if (d & (1u << 25)) puts(" SSE");
+    if (d & (1u << 26)) puts(" SSE2");
+    if (c & (1u << 0))  puts(" SSE3");
+    if (c & (1u << 19)) puts(" SSE4.1");
+    if (c & (1u << 20)) puts(" SSE4.2");
+    if (c & (1u << 28)) puts(" AVX");
+    if (d & (1u << 4))  puts(" TSC");
+    putc('\n');
+    u32 used = ram_used_kib(), tot = mem_mib();
+    puts("Memory  : "); put_mib(used); puts(" MiB idle / "); putu(tot); puts(" MiB total\n");
+    puts("ACPI    : ");
+    if (acpi_ok) {
+        puts("rev "); putu((u32)acpi_rev); puts(" OEM='"); puts(acpi_oem);
+        puts("' S5="); puts(acpi_s5_ok ? "OK" : "fallback");
+        puts(" Reset="); puts(acpi_reset_ok ? "ACPI" : "CF9/KBC"); putc('\n');
+    } else puts("not found (legacy CF9/VBox/QEMU poweroff)\n");
+    puts("Display : ");
+    if (gx_ok) { putu((u32)gx_w); putc('x'); putu((u32)gx_h); puts(" 32bpp LFB\n"); }
+    else puts("80x25 VGA Text\n");
+    puts("Network : ");
+    if (nic_ok) { puts(nic_driver_name()); puts(" ("); puthex(nic_id & 0xFFFF, 4); putc(':'); puthex(nic_id >> 16, 4); puts(") MAC "); putmac(nmac); putc('\n'); }
+    else puts("none\n");
+    puts("Audio   : "); puts(audio_driver_name()); putc('\n');
+    puts("Storage : ");
+    if (ata_present) { puts("ATA0("); putu(ata_sectors_total / 2048u); puts("M) "); }
+    if (ata1_present) { puts("ATA1("); putu(ata1_sectors_total / 2048u); puts("M) "); }
+    if (ahci_present) { puts("AHCI-SATA("); putu(ahci_sectors_total / 2048u); puts("M) "); }
+    if (iso_present) { puts("ISO9660("); puts(iso_vol_id); puts(") "); }
+    if (fat_vol.mounted) puts("FAT32(/mnt/fat) ");
+    if (!ata_present && !ahci_present && !iso_present) puts("RAMFS only");
+    putc('\n');
+    puts("Input   : PS/2 Keyboard (EN/RU) + "); puts(mouse_ok ? (mouse_wheel_mode ? "PS/2 Wheel Mouse\n" : "PS/2 Mouse\n") : "no PS/2 mouse\n");
 }
 static void cmd_lsblk(void) {
     puts("NAME        SIZE      FSTYPE     MOUNTPOINT\n");
@@ -4666,6 +4682,7 @@ static void run(char *line) {
     else if (streq(cmd, "netmgr")) cmd_netmgr(args);
     else if (streq(cmd, "wifi") || streq(cmd, "wlan")) cmd_wifi(args);
     else if (streq(cmd, "lspci")) lspci();
+    else if (streq(cmd, "hwinfo")) cmd_hwinfo();
     else if (streq(cmd, "web") || streq(cmd, "browse")) cmd_web(args);
     else if (streq(cmd, "curl") || streq(cmd, "wget")) cmd_curl(args);
     else if (streq(cmd, "fm") || streq(cmd, "mc") || streq(cmd, "files")) commander();
@@ -4700,6 +4717,7 @@ static void run(char *line) {
     else if (streq(cmd, "installer") || streq(cmd, "install") || streq(cmd, "install-os")) cmd_installer();
     else if (streq(cmd, "cowsay")) cowsay(*args ? args : "Cravgos");
     else if (streq(cmd, "reboot")) reboot();
+    else if (streq(cmd, "poweroff") || streq(cmd, "shutdown")) { puts("Powering off CravgOS...\n"); poweroff(); }
     else if (streq(cmd, "halt")) { puts("System halted.\n"); for (;;) __asm__ volatile("cli; hlt"); }
     else if (streq(cmd, "color")) {
         char *a = tok(&args);
@@ -4937,6 +4955,9 @@ void kmain(void) {
         "    <item label=\"Task Manager\"><action name=\"Execute\"><command>cravgtask</command></action></item>\n"
         "    <item label=\"Settings\"><action name=\"Execute\"><command>cravgconf</command></action></item>\n"
         "    <separator/>\n"
+        "    <item label=\"Screenshot (Super+S)\"><action name=\"Screenshot\"/></item>\n"
+        "    <item label=\"Reboot\"><action name=\"Reboot\"/></item>\n"
+        "    <item label=\"Poweroff\"><action name=\"Poweroff\"/></item>\n"
         "    <item label=\"Terminal Config\"><action name=\"Execute\"><command>cravgedit /etc/cravgwm/cravgterm.xml</command></action></item>\n"
         "    <menu id=\"tpl-menu\" label=\"RC Templates\"/>\n"
         "    <menu id=\"client-list-menu\"/>\n"
@@ -4960,8 +4981,9 @@ void kmain(void) {
         "    <launcher label=\"Conf\" command=\"cravgconf\"/>\n"
         "    <desktops/>\n"
         "    <taskbar/>\n"
-        "    <tray/>\n"
+        "    <power/>\n"
         "    <clock format=\"%H:%M\"/>\n"
+        "    <tray/>\n"
         "  </items>\n"
         "</cravgbar>\n");
     need_save |= write_if_missing("/etc/cravgwm/cravgterm.xml",
@@ -5081,8 +5103,9 @@ void kmain(void) {
         "  </theme>\n"
         "</cravgwm>\n");
     if (need_save && ata_present) disk_save();
-    nic_tx = e1000_send; nic_rx = e1000_recv; ms_now = now_ms;
-    nic_ok = e1000_init();
+    acpi_init();
+    ms_now = now_ms;
+    nic_ok = nic_init_all();
     vbox_clip_init();
     if (nic_ok) { nip = 0x0A00020F; nmask = 0xFFFFFF00u; ngw = 0x0A000202; ndns = 0x0A000203; }
     http_raw = tls_rawbuf; http_rawmax = sizeof tls_rawbuf - 1; http_rand = kernel_rand;
@@ -5090,7 +5113,7 @@ void kmain(void) {
     color = th->base; clear();
     welcome();
     putc('\n');
-    if (nic_ok) { puts("network: e1000  MAC "); putmac(nmac); puts("  ip "); putip(nip); puts("   (run 'dhcp' if not on NAT)\n"); }
+    if (nic_ok) { puts("network: "); puts(nic_driver_name()); puts("  MAC "); putmac(nmac); puts("  ip "); putip(nip); puts("   (run 'dhcp' if not on NAT)\n"); }
     else puts("network: no supported card (run 'lspci')\n");
     if (ata_present) {
         puts("storage: ATA Primary Master (");

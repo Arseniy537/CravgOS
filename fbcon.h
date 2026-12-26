@@ -128,17 +128,8 @@ static void cmd_wm(char *args) {
                     fs_resolve("/apps/cravginst") < 0 || fs_resolve("/apps/cravgconf") < 0 ||
                     fs_resolve("/apps/cravgtask") < 0 || fs_resolve("/apps/ct-tty") < 0));
     if (need_wm || need_upg) {
-        puts(need_wm ? "Installing cravgwm and companion packages...\n" : "Upgrading WM packages to " CRAVGOS_VERSION "...\n");
-        stas_update();
-        if (need_wm) stas_install("cravgwm");
-        if (need_upg || fs_resolve("/apps/cravgtask") < 0) {
-            for (unsigned i = 0; i < sizeof pkgs / sizeof pkgs[0]; i++) stas_install(pkgs[i]);
-        }
-        if (fs_resolve("/apps/cravgwm") < 0 || fs_resolve("/apps/cravgtask") < 0 ||
-            fs_resolve("/apps/cravgplay") < 0 || fs_resolve("/apps/cravginst") < 0 || fs_resolve("/apps/ct-tty") < 0) {
-            puts("Installing built-in offline WM " CRAVGOS_VERSION " packages...\n");
-            stas_wm_offline(pkgs, (unsigned)(sizeof pkgs / sizeof pkgs[0]));
-        }
+        puts("Installing built-in WM " CRAVGOS_VERSION " packages...\n");
+        stas_wm_offline(pkgs, (unsigned)(sizeof pkgs / sizeof pkgs[0]));
     }
     if (!stas_try_app("cravgwm")) puts("cravgwm is not installed: stas update, then stas install cravgwm\n");
     fbc_force = 1;                                     /* вернувшись из WM, перерисовать консоль */

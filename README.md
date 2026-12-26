@@ -1,15 +1,28 @@
-# Cravgos (CravOS) v0.13.0 (x86_64)
+# Cravgos (CravOS) v0.14.0 (x86_64)
 
 **Cravgos** — учебная автономная 64-битная операционная система (**x86_64 / AMD64 Long Mode**), написанная на freestanding Си/C++ и ассемблере без использования стандартной библиотеки (`libc`).
 
-ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), занимает всего **~3.5 МиБ ОЗУ в фоне**, поддерживает безлимитную ФС (`CravgFS v3`), **SATA AHCI** и **FAT32**, HTTP `gzip`, общесистемную раскладку **RU/EN (`Alt+Shift`)**, нативный CSS3-браузер **`liteweb.elf`** (`litehtml 0.10`), просмотрщик фото **`cravgview.elf`** (PNG/JPEG/GIF/WebP/BMP) и медиаплеер **`cravgmedia.elf`** (MP3/OGG/MPEG-1/WAV/CVA).
+ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), занимает всего **~3.5–3.7 МиБ ОЗУ в фоне**, поддерживает реальное железо (**Intel HDA/AC'97/SB16**, **e1000/e1000e/RTL8139/RTL8168-8169/VirtIO-Net**, **SATA AHCI**, **FAT32**, **ACPI `poweroff`/reboot**), безлимитную ФС (`CravgFS v3`), HTTP `gzip`, раскладку **RU/EN (`Alt+Shift`)**, нативный браузер **`liteweb.elf`**, просмотрщик фото **`cravgview.elf`** и медиаплеер **`cravgmedia.elf`**.
 
 > Документация проекта разделена по тематическим файлам:
-> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.13.0`)
-> - **Архитектура системы**: [`ARCHITECTURE.md`](ARCHITECTURE.md) (карта памяти ~3.5 МиБ, `kheap`, ISO9660, ELF64 ABI, `litehtml`, CravgFS v3, SATA AHCI/FAT32, аудио/видео и `cravgwm`)
+> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.14.0`)
+> - **Архитектура системы**: [`ARCHITECTURE.md`](ARCHITECTURE.md) (карта памяти ~3.5 МиБ, `kheap`, ISO9660, ELF64 ABI, `litehtml`, CravgFS v3, SATA AHCI/FAT32, HDA/NIC/ACPI и `cravgwm`)
 > - **Версия системы**: единый источник истины в [`VERSION`](VERSION) и [`version.h`](version.h) (`CRAVGOS_VERSION` в Си и Lua)
 
 ---
+
+## Что нового в версии 0.14.0
+
+1. **Поддержка реального железа**:
+   - **Сетевые карты ([nic.h](nic.h)):** автоопределение **Intel e1000 / e1000e**, **Realtek RTL8139**, **Realtek RTL8168 / 8169 / 8111 / 8125** и **VirtIO-Net**.
+   - **Звук ([audio.h](audio.h)):** добавлен драйвер **Intel HD Audio (HDA)** с автообнаружением DAC/Pin Complex и `EAPD` (приоритет: HDA → AC'97 → SB16 → PC Speaker).
+   - **ACPI ([acpi.h](acpi.h)):** аппаратное выключение **`poweroff` / `shutdown`** (парсинг `RSDP`/`FADT`/`DSDT _S5_` + fallback порты) и перезагрузка через ACPI Reset / PCI `0xCF9`.
+   - Команда **`hwinfo`** и расширенный `lspci` (USB xHCI/EHCI/OHCI/UHCI, NVMe, SATA/AHCI, HDA, NIC), защита PS/2 мыши от рассинхронизации.
+2. **QoL и исправления**:
+   - Исправлен показ **`intro.cva`** в `CravgMedia` (полноценный RLE-декодер `CVA1` + звук).
+   - **Тайлинг окон (Aero Snap):** `Super+Left`, `Super+Right`, `Super+Up`, `Super+Down`.
+   - **Скриншоты рабочего стола:** `Super+S`, пункт в меню или `shot` в терминале → `/home/shot_HHMMSS.bmp`.
+   - В `cravgbar`: часы справа, кнопка питания **`Pwr`**, регулировка громкости колесом мыши по `V80`.
 
 ## Что нового в версии 0.13.0
 

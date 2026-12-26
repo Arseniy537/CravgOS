@@ -27,7 +27,7 @@ enum { G_INIT = C_EXT, G_CLOSE, G_SIZE, G_SIZEOF, G_MEM, G_SURF, G_FREE, G_TARGE
        W_DL_INFO, W_DL_SAVE, W_DL_INSTALL, W_DL_SAVE_IMG, W_DL_PLAY,
        A_INFO, A_TONE, A_PLAY, A_DEMO, A_STOP, A_PAUSE, A_VOL, A_SEEK, A_STEP, A_CVA_INFO, A_CVA_FRAME,
        S_DISKS, S_MOUNTS, S_MKFS, S_MOUNT, S_UMOUNT, S_INST_PKG, S_SET_CONF, S_REBOOT,
-       N_LIST, N_OPEN, N_DRAW, N_TICK, N_KEY, N_MOUSE, N_RESIZE, N_CLOSE, N_TAKE_LAUNCH, O_HEAP, O_KBD, O_NET };
+       N_LIST, N_OPEN, N_DRAW, N_TICK, N_KEY, N_MOUSE, N_RESIZE, N_CLOSE, N_TAKE_LAUNCH, O_HEAP, O_KBD, O_NET, O_POWEROFF, G_SAVESHOT };
 
 /* среда: ядро (или тест) определяет эти функции до подключения файла */
 #ifndef PERF_SERIAL_PUTS
@@ -815,6 +815,21 @@ static int lua_ext(int id, struct lval *a, int n) {
 #endif
         return ret1(ltab_v(t));
     }
+    if (id == O_POWEROFF) {
+#ifdef OS_POWEROFF
+        OS_POWEROFF();
+#endif
+        return 0;
+    }
+    if (id == G_SAVESHOT) {
+        const char *p; u32 pl;
+        if (!arg_s(a, n, 0, &p, &pl)) return 0;
+#ifdef GX_SAVE_SHOT
+        int r = GX_SAVE_SHOT(p);
+        if (r > 0) return ret1(lint_v(r));
+#endif
+        L.rv[0] = LNIL; L.rv[1] = lcstr_v("screenshot failed"); return 2;
+    }
     if (id == G_INIT) {
         if (!gx_ok) { L.rv[0] = LNIL; L.rv[1] = lcstr_v("no pixel mode (boot with wmboot)"); return 2; }
         GX_MOUSE_INIT();
@@ -948,10 +963,10 @@ static void lua_ext_init(void) {
         {"gfx","free",G_FREE},{"gfx","target",G_TARGET},{"gfx","clip",G_CLIP},{"gfx","fill",G_FILL},{"gfx","raw",G_RAW},{"gfx","px",G_PX},
         {"gfx","text",G_TEXT},{"gfx","textw",G_TEXTW},{"gfx","blit",G_BLIT},{"gfx","scale",G_SCALE},{"gfx","grad",G_GRAD},{"gfx","round",G_ROUND},
         {"gfx","shadow",G_SHADOW},{"gfx","bmp",G_BMP},{"gfx","flip",G_FLIP},{"gfx","poll",G_POLL},{"gfx","mouse",G_MOUSE},{"gfx","setmouse",G_SETMOUSE},
-        {"gfx","mods",G_MODS},{"gfx","shot",G_SHOT},{"gfx","suspend",G_SUSPEND},{"os","exec",O_EXEC},
+        {"gfx","mods",G_MODS},{"gfx","shot",G_SHOT},{"gfx","save_shot",G_SAVESHOT},{"gfx","suspend",G_SUSPEND},{"os","exec",O_EXEC},
         {"os","perf",O_PERF},{"os","perf_frame",O_PERF_FRAME},{"os","perf_events",O_PERF_EV},
         {"os","perf_mark",O_PERF_MARK},{"os","perf_dump",O_PERF_DUMP},{"os","perf_clear",O_PERF_CLR},{"os","perf_reset",O_PERF_CLR},
-        {"os","kbd_layout",O_KBD},{"os","net_info",O_NET},
+        {"os","kbd_layout",O_KBD},{"os","net_info",O_NET},{"os","poweroff",O_POWEROFF},
 #ifdef LUA_WEB
         {"web","open",W_OPEN},{"web","line",W_LINE},{"web","link",W_LINK},
         {"web","start",W_START},{"web","step",W_STEP},{"web","stop",W_STOP},{"web","images",W_IMAGES},

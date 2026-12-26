@@ -1,5 +1,5 @@
 --stas-bundle
-@@ cravgbar 7490
+@@ cravgbar 8121
 --lua
 --needs cravgwm
 --members 
@@ -35,8 +35,9 @@ function M.new(W, args)
         {tag = "launcher", a = {label = "Conf", command = "cravgconf"}},
         {tag = "desktops", a = {}},
         {tag = "taskbar", a = {}},
-        {tag = "tray", a = {}},
-        {tag = "clock", a = {format = "%H:%M"}}
+        {tag = "power", a = {}},
+        {tag = "clock", a = {format = "%H:%M"}},
+        {tag = "tray", a = {}}
       }
     end
   end
@@ -51,7 +52,7 @@ function M.new(W, args)
         text(c, 0, lay, px, w)
       end, function() os.kbd_layout("toggle") c.sig = "" end)
     end
-    -- Громкость аудио (клик циклически 100/75/50/25/0)
+    -- Громкость аудио (клик циклически, колесо +/-5%)
     if type(audio) == "table" and audio.info and audio.volume then
       local ai = audio.info()
       local v = ai and ai.volume or 80
@@ -59,8 +60,8 @@ function M.new(W, args)
       put(#vs * 8 * sc + 12, "right", function(px, w)
         gfx.fill(px, 4, w, h - 8, v > 0 and 0x1e3a5f or 0x475569)
         text(c, 0, vs, px, w)
-      end, function()
-        local nv = v >= 100 and 0 or (v + 25 > 100 and 100 or v + 25)
+      end, function(wh)
+        local nv = wh and (wh > 0 and math.min(100, v + 5) or math.max(0, v - 5)) or (v >= 100 and 0 or math.min(100, v + 25))
         audio.volume(nv) c.sig = ""
       end)
     end
@@ -108,6 +109,13 @@ function M.new(W, args)
       elseif t == "clock" then
         local s = U.clock(na.format or "%H:%M")
         put(#s * 8 * sc + 14, "right", function(px, w) text(self, 0, s, px, w) end)
+      elseif t == "power" then
+        put(38 * sc, "right", function(px, w)
+          gfx.fill(px, 4, w, h - 8, 0x991b1b)
+          text(self, 0, "Pwr", px, w)
+        end, function()
+          if W.act and W.act.ShowMenu then W.act.ShowMenu({ev = {x = W.sw - 140, y = W.sh - h - 10}}, {menu = "root-menu"}) end
+        end)
       elseif t == "tray" then
         has_tray = true
         add_tray(put, sc)
@@ -154,6 +162,10 @@ function M.new(W, args)
     if sig ~= self.sig then self.sig = sig return true end
   end
   function c:mouse(ev)
+    if ev.t == "wheel" and ev.wheel and ev.wheel ~= 0 then
+      for _, hh in ipairs(self.hit) do if ev.x >= hh[1] and ev.x < hh[1] + hh[2] then hh[3](ev.wheel) return true end end
+      return false
+    end
     if ev.t ~= "down" or ev.btn ~= 1 then return false end
     for _, hh in ipairs(self.hit) do if ev.x >= hh[1] and ev.x < hh[1] + hh[2] then hh[3]() return true end end
     return false

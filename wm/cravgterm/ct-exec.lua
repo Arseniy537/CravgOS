@@ -29,7 +29,13 @@ return function(W, c, run_out, mod, line)
  elseif cmd == "whoami" then if not run_out("whoami") and not run_out("user") then c:print("user") end
  elseif cmd == "ver" then if not run_out("ver") then c:print("Cravgos " .. (CRAVGOS_VERSION or "0.10.0")) end
  elseif cmd == "help" then
-  c:print("builtins: clear cls exit quit whoami ver help lua reconfig rctpl [NAME]\ngui: web [url] play [f] installer task conf fm edit paint run bg termconf fetchconf\ngames/tty: matrix snake guess rps luaide tetris calendar cwm-doc nim tower math\nshell: fastfetch perf lsblk mount umount mkfs play audioinfo ls cd cat ping curl stas")
+  c:print("builtins: clear cls exit quit whoami ver help lua shot poweroff reboot reconfig\ngui: web [url] view [img] media [f] fm edit paint task conf installer\nshell: hwinfo lspci lsblk fatls fatget fatput fastfetch perf ls cd cat ping curl stas")
+ elseif cmd == "shot" or cmd == "screenshot" then
+  if W.act and W.act.Screenshot then W.act.Screenshot() c:print("screenshot saved to /home/shot_*.bmp") else c:print("unavailable") end
+ elseif cmd == "poweroff" or cmd == "shutdown" then
+  if os.poweroff then os.poweroff() else c:print("run from console") end
+ elseif cmd == "reboot" then
+  if os.reboot then os.reboot() else c:print("run from console") end
  elseif CF[cmd] then
   if fs.exists("/apps/cravgedit") then W.run("cravgedit /etc/cravgwm/" .. CF[cmd]) else c:print("cravgedit not installed") end
  elseif cmd == "reconfig" then c:reload() W.reconf = true c:print("reconfigured")

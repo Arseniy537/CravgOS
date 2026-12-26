@@ -9,7 +9,7 @@
 
 typedef signed short s16;
 
-enum { AUD_NONE = 0, AUD_PCSPK = 1, AUD_SB16 = 2, AUD_AC97 = 3 };
+enum { AUD_NONE = 0, AUD_PCSPK = 1, AUD_SB16 = 2, AUD_AC97 = 3, AUD_HDA = 4 };
 
 #define AUD_RATE       48000u
 #define AUD_BDL_N      32
@@ -23,8 +23,20 @@ struct ac97_bde {
     u16 flags;
 };
 
-static struct ac97_bde aud_bdl[AUD_BDL_N] XBSS __attribute__((aligned(16)));
-static s16 aud_ring[AUD_BDL_N][AUD_RING_SAMPS] XBSS __attribute__((aligned(16)));
+struct hda_bde {
+    u64 addr;
+    u32 len;
+    u32 ioc;
+} __attribute__((packed));
+
+static struct ac97_bde aud_bdl[AUD_BDL_N] XBSS __attribute__((aligned(128)));
+static struct hda_bde  hda_bdl[AUD_BDL_N] XBSS __attribute__((aligned(128)));
+static s16 aud_ring[AUD_BDL_N][AUD_RING_SAMPS] XBSS __attribute__((aligned(128)));
+static volatile u8 *hda_mmio;
+static u32 hda_sd_off;
+static u8  hda_codec_addr;
+static u8  hda_dac_nid;
+static u8  hda_pin_nid;
 static u8 media_def_buf[MEDIA_DEF_CAP] XBSS;
 static u8 *media_buf = media_def_buf;
 static u32 media_cap = MEDIA_DEF_CAP;
@@ -62,6 +74,7 @@ static void aud_scpy(char *d, int max, const char *s) {
 
 static const char *audio_driver_name(void) {
     switch (aud_kind) {
+        case AUD_HDA:   return "Intel HD Audio";
         case AUD_AC97:  return "Intel AC97";
         case AUD_SB16:  return "Sound Blaster 16";
         case AUD_PCSPK: return "PC Speaker";
@@ -71,6 +84,7 @@ static const char *audio_driver_name(void) {
 
 static const char *audio_driver_id(void) {
     switch (aud_kind) {
+        case AUD_HDA:   return "hda";
         case AUD_AC97:  return "ac97";
         case AUD_SB16:  return "sb16";
         case AUD_PCSPK: return "pcspk";
@@ -97,6 +111,116 @@ static int aud_sb_probe(u16 base) {
     }
     return 0;
 }
+/* ---------- Intel HD Audio (PCI class 0x04 / subclass 0x03) ---------- */
+static inline u32 hda_r32(u32 off) { return *(volatile u32 *)(hda_mmio + off); }
+static inline u16 hda_r16(u32 off) { return *(volatile u16 *)(hda_mmio + off); }
+static inline u8  hda_r8(u32 off)  { return *(volatile u8 *)(hda_mmio + off); }
+static inline void hda_w32(u32 off, u32 v) { *(volatile u32 *)(hda_mmio + off) = v; }
+static inline void hda_w16(u32 off, u16 v) { *(volatile u16 *)(hda_mmio + off) = v; }
+static inline void hda_w8(u32 off, u8 v)   { *(volatile u8 *)(hda_mmio + off) = v; }
+
+static u32 hda_verb(u8 cad, u8 nid, u32 verb, u32 payload) {
+    if (!hda_mmio) return 0;
+    u32 cmd = ((u32)(cad & 15u) << 28) | ((u32)nid << 20);
+    if (verb < 0x10u) cmd |= ((verb & 0xFu) << 16) | (payload & 0xFFFFu);
+    else cmd |= ((verb & 0xFFFu) << 8) | (payload & 0xFFu);
+    for (u32 s = 0; (hda_r16(0x68) & 1u) && s < 20000u; s++) __asm__ volatile("pause");
+    hda_w16(0x68, 2u); /* clear IRV */
+    hda_w32(0x60, cmd);
+    hda_w16(0x68, 1u); /* ICB = 1 */
+    for (u32 s = 0; s < 40000u; s++) {
+        u16 st = hda_r16(0x68);
+        if ((st & 2u) && !(st & 1u)) return hda_r32(0x64);
+        __asm__ volatile("pause");
+    }
+    return 0;
+}
+
+static int aud_hda_probe(void) {
+    for (u32 b = 0; b < 8; b++) {
+        if (b > 0 && (pci_read(b, 0, 0, 0) & 0xFFFFu) == 0xFFFFu) continue;
+        for (u32 d = 0; d < 32; d++) {
+            if ((pci_read(b, d, 0, 0) & 0xFFFFu) == 0xFFFFu) continue;
+            int nfn = ((pci_read(b, d, 0, 0x0C) >> 16) & 0x80u) ? 8 : 1;
+            for (int f = 0; f < nfn; f++) {
+                u32 id = pci_read(b, d, (u32)f, 0);
+                if ((id & 0xFFFFu) == 0xFFFFu) continue;
+                u32 cl = pci_read(b, d, (u32)f, 8) >> 16;
+                if (cl != 0x0403u) continue;
+                u32 bar0 = pci_read(b, d, (u32)f, 0x10);
+                if (bar0 & 1u) continue;
+                u64 base = (u64)(bar0 & ~0xFu);
+                if (((bar0 >> 1) & 3u) == 2u) base |= ((u64)pci_read(b, d, (u32)f, 0x14) << 32);
+                if (!base || base >= 0x100000000ULL) continue;
+                pci_write(b, d, (u32)f, 4, pci_read(b, d, (u32)f, 4) | 0x06u); /* Memory + Bus Master */
+                hda_mmio = (volatile u8 *)(uintptr_t)base;
+                /* Сброс контроллера HDA (GCTL bit 0) */
+                hda_w32(0x08, hda_r32(0x08) & ~1u);
+                for (u32 s = 0; (hda_r32(0x08) & 1u) && s < 200000u; s++) __asm__ volatile("pause");
+                hda_w32(0x08, hda_r32(0x08) | 1u);
+                for (u32 s = 0; !(hda_r32(0x08) & 1u) && s < 200000u; s++) __asm__ volatile("pause");
+                for (int k = 0; k < 4000; k++) (void)inb(0x80);
+                u16 st = hda_r16(0x0E); /* STATESTS */
+                if (!st) { hda_mmio = 0; continue; }
+                u8 cad = 0;
+                for (u8 c = 0; c < 15; c++) if (st & (1u << c)) { cad = c; break; }
+                hda_codec_addr = cad;
+
+                /* Вычисляем смещение первого Output Stream Descriptor */
+                u16 gcap = hda_r16(0x00);
+                u32 iss = (gcap >> 8) & 0x0Fu;
+                u32 oss = (gcap >> 12) & 0x0Fu;
+                if (!oss) { hda_mmio = 0; continue; }
+                hda_sd_off = 0x80u + iss * 0x20u;
+
+                /* Ищем AFG, первый Audio Output DAC и выходные Pin Complex (Line Out / Speaker / HP) */
+                hda_dac_nid = 0; hda_pin_nid = 0;
+                u32 root_cnt = hda_verb(cad, 0, 0xF00u, 0x04u);
+                u32 f0 = (root_cnt >> 16) & 0xFFu, fn = root_cnt & 0xFFu;
+                for (u32 fg = f0; fg < f0 + fn && fg < 32u; fg++) {
+                    u32 fgt = hda_verb(cad, (u8)fg, 0xF00u, 0x05u) & 0xFFu;
+                    if (fgt != 1u) continue; /* не Audio Function Group */
+                    hda_verb(cad, (u8)fg, 0x705u, 0x00u); /* Power D0 */
+                    u32 wcnt = hda_verb(cad, (u8)fg, 0xF00u, 0x04u);
+                    u32 w0 = (wcnt >> 16) & 0xFFu, wn = wcnt & 0xFFu;
+                    for (u32 nid = w0; nid < w0 + wn && nid < 64u; nid++) {
+                        u32 wcap = hda_verb(cad, (u8)nid, 0xF00u, 0x09u);
+                        u32 wtype = (wcap >> 20) & 0x0Fu;
+                        if (wtype == 0u) { /* Audio Output DAC */
+                            hda_verb(cad, (u8)nid, 0x705u, 0x00u); /* D0 */
+                            hda_verb(cad, (u8)nid, 0x2u, 0x0011u); /* Format: 48kHz 16-bit stereo */
+                            hda_verb(cad, (u8)nid, 0x706u, 0x10u); /* Stream 1, Channel 0 */
+                            hda_verb(cad, (u8)nid, 0x3u, 0xB07Fu); /* Unmute + Gain */
+                            if (!hda_dac_nid) hda_dac_nid = (u8)nid;
+                        } else if (wtype == 4u) { /* Pin Complex */
+                            u32 cfg = hda_verb(cad, (u8)nid, 0xF1Cu, 0x00u);
+                            u32 devt = (cfg >> 20) & 0x0Fu;
+                            if (devt == 0u || devt == 1u || devt == 2u) { /* Line Out / Speaker / HP Out */
+                                hda_verb(cad, (u8)nid, 0x705u, 0x00u);
+                                hda_verb(cad, (u8)nid, 0x707u, (devt == 2u) ? 0xC0u : 0x40u); /* OUT_EN (+HP_EN) */
+                                hda_verb(cad, (u8)nid, 0x70Cu, 0x02u); /* EAPD */
+                                hda_verb(cad, (u8)nid, 0x3u, 0xB07Fu); /* Unmute */
+                                if (!hda_pin_nid) hda_pin_nid = (u8)nid;
+                            }
+                        } else if (wtype == 2u || wtype == 3u) { /* Audio Mixer / Selector */
+                            hda_verb(cad, (u8)nid, 0x705u, 0x00u);
+                            hda_verb(cad, (u8)nid, 0x3u, 0xB07Fu);
+                        }
+                    }
+                }
+                for (int i = 0; i < AUD_BDL_N; i++) {
+                    hda_bdl[i].addr = (u64)(uintptr_t)&aud_ring[i][0];
+                    hda_bdl[i].len  = (u32)(AUD_RING_SAMPS * 2u);
+                    hda_bdl[i].ioc  = 0;
+                    for (u32 j = 0; j < AUD_RING_SAMPS; j++) aud_ring[i][j] = 0;
+                }
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int aud_ac97_probe(void) {
     for (u32 b = 0; b < 8; b++) {
         if (b > 0 && (pci_read(b, 0, 0, 0) & 0xFFFFu) == 0xFFFFu) continue;
@@ -151,7 +275,11 @@ static int aud_ac97_probe(void) {
 static void audio_hw_stop(void) {
     aud_dma_on = 0;
 #ifndef AUD_NO_HW
-    if (aud_kind == AUD_AC97) {
+    if (aud_kind == AUD_HDA && hda_mmio) {
+        hda_w8(hda_sd_off + 0x00u, 0x00u);
+        for (int i = 0; i < AUD_BDL_N; i++)
+            for (u32 j = 0; j < AUD_RING_SAMPS; j++) aud_ring[i][j] = 0;
+    } else if (aud_kind == AUD_AC97) {
         outb(aud_nabmbar + 0x1Bu, 0x00u);
         for (int i = 0; i < AUD_BDL_N; i++)
             for (u32 j = 0; j < AUD_RING_SAMPS; j++) aud_ring[i][j] = 0;
@@ -170,6 +298,7 @@ static void audio_stop(void) {
 static void audio_init(void) {
     aud_kind = AUD_NONE;
 #ifndef AUD_NO_HW
+    if (aud_hda_probe()) { aud_kind = AUD_HDA; return; }
     if (aud_ac97_probe()) { aud_kind = AUD_AC97; return; }
     if (aud_sb_probe(0x220)) { aud_sb_port = 0x220; aud_sb_write(0xD1); aud_kind = AUD_SB16; return; }
     if (aud_sb_probe(0x240)) { aud_sb_port = 0x240; aud_sb_write(0xD1); aud_kind = AUD_SB16; return; }
@@ -263,7 +392,34 @@ static void audio_pump(void) {
 #endif
     }
 #ifndef AUD_NO_HW
-    if (aud_kind == AUD_AC97) {
+    if (aud_kind == AUD_HDA && hda_mmio) {
+        if (!aud_dma_on) {
+            hda_w8(hda_sd_off + 0x00u, 0x01u); /* SRST = 1 */
+            for (u32 s = 0; !(hda_r8(hda_sd_off + 0x00u) & 1u) && s < 50000u; s++) __asm__ volatile("pause");
+            hda_w8(hda_sd_off + 0x00u, 0x00u); /* SRST = 0 */
+            for (u32 s = 0; (hda_r8(hda_sd_off + 0x00u) & 1u) && s < 50000u; s++) __asm__ volatile("pause");
+            for (int i = 0; i < 6; i++) aud_fill_chunk(aud_ring[i]);
+            for (int i = 6; i < AUD_BDL_N; i++)
+                for (u32 j = 0; j < AUD_RING_SAMPS; j++) aud_ring[i][j] = 0;
+            aud_widx = 6;
+            hda_w32(hda_sd_off + 0x08u, (u32)(AUD_BDL_N * AUD_RING_SAMPS * 2u)); /* CBL */
+            hda_w16(hda_sd_off + 0x0Cu, (u16)(AUD_BDL_N - 1));                   /* LVI */
+            hda_w16(hda_sd_off + 0x12u, 0x0011u);                                /* 48 kHz 16-bit stereo */
+            hda_w32(hda_sd_off + 0x18u, (u32)(uintptr_t)hda_bdl);                /* BDPL */
+            hda_w32(hda_sd_off + 0x1Cu, (u32)((uintptr_t)hda_bdl >> 32));        /* BDPU */
+            hda_w32(hda_sd_off + 0x00u, (1u << 20) | 0x02u);                     /* Stream Tag 1 | RUN */
+            aud_dma_on = 1;
+        } else {
+            u32 lpib = hda_r32(hda_sd_off + 0x04u);
+            u8 civ = (u8)((lpib / (AUD_RING_SAMPS * 2u)) & 31u);
+            u8 want = (civ + 6u) & 31u;
+            int lim = 0;
+            while (aud_widx != want && lim++ < 10) {
+                aud_fill_chunk(aud_ring[aud_widx]);
+                aud_widx = (aud_widx + 1u) & 31u;
+            }
+        }
+    } else if (aud_kind == AUD_AC97) {
         if (!aud_dma_on) {
             outb(aud_nabmbar + 0x1Bu, 0x02u);
             for (int k = 0; k < 1000 && (inb(aud_nabmbar + 0x1Bu) & 2u); k++) ;
