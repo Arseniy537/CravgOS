@@ -1360,7 +1360,7 @@ static struct lval lmkclosure(struct fproto *fp) {
 static int lreadfile(const char *path, const char **data, int *len) {
     int i = fs_resolve(path);
     if (i < 0 || fsn[i].dir) return 0;
-    *data = (const char *)fsdata[i]; *len = fsn[i].size; return 1;
+    *data = fsdata[i] ? (const char *)fsdata[i] : ""; *len = (int)fsn[i].size; return 1;
 }
 static struct lval lsetmsg(void) {                         /* значение текущей ошибки (для pcall/load) */
     if (L.errv.t != LT_NIL) return L.errv;
@@ -1765,8 +1765,9 @@ static int lcfn(int id, struct lval *a, int n) {
         int i = fs_resolve(p);
         if (i < 0) i = fs_create(p, 0);
         if (i < 0 || fsn[i].dir) { L.rv[0] = lbool_v(0); L.rv[1] = lcstr_v("cannot create the file"); return 2; }
-        if ((id == C_FS_WRITE ? sl : (u32)fsn[i].size + sl) > FS_FSZ) { L.rv[0] = lbool_v(0); L.rv[1] = lcstr_v("file is too big (max 8192 bytes)"); return 2; }
-        fs_write(i, s, (int)sl, id == C_FS_APPEND); fs_sync();
+        int wr = fs_write(i, s, (int)sl, id == C_FS_APPEND);
+        if (wr < (int)sl) { L.rv[0] = lbool_v(0); L.rv[1] = lcstr_v("out of memory"); return 2; }
+        fs_sync();
         return ret1(lbool_v(1));
     }
     case C_FS_REMOVE: {

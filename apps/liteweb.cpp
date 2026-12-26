@@ -18,6 +18,7 @@
 #include "litehtml/render_item.h"
 #include "../sdk/cravg_sdk.h"
 #include "fontpack.h"
+#include "webp_dec.h"
 
 extern "C" {
 int cravg_vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap);
@@ -26,6 +27,66 @@ int strcasecmp(const char *a, const char *b);
 }
 
 namespace {
+
+static int decode_any_img(const cravg_api *api, const cravg_u8 *data, cravg_u32 sz, int *w_out, int *h_out) {
+    if (!api || !data || sz < 4) return -1;
+    if (cravg_webp::is_webp(data, sz)) {
+        int w = 0, h = 0;
+        uint32_t *argb = cravg_webp::decode_argb(data, sz, &w, &h);
+        if (argb && w > 0 && h > 0) {
+            int sf = api->gfx_surface(w, h);
+            if (sf > 0) {
+                int sw = 0, sh = 0;
+                cravg_u32 *dst = api->gfx_pixels(sf, &sw, &sh);
+                if (dst && sw == w && sh == h) memcpy(dst, argb, (size_t)w * (size_t)h * 4);
+                if (w_out) *w_out = w;
+                if (h_out) *h_out = h;
+            }
+            free(argb);
+            return sf;
+        }
+        return -1;
+    }
+    if (sz >= 54 && data[0] == 'B' && data[1] == 'M') {
+        int sf = api->gfx_load_bmp(data, (int)sz);
+        if (sf > 0) api->gfx_pixels(sf, w_out, h_out);
+        return sf;
+    }
+    int sf = api->img_decode_surf(data, sz, w_out, h_out);
+    if (sf <= 0) {
+        sf = api->gfx_load_bmp(data, (int)sz);
+        if (sf > 0) api->gfx_pixels(sf, w_out, h_out);
+    }
+    return sf;
+}
+
+/* Конвертация CP866 (из kernel key_poll при раскладке RU) + ASCII в UTF-8 */
+static void append_key_utf8(std::string &out, int k) {
+    if (k >= 32 && k < 127) { out.push_back((char)k); return; }
+    uint32_t cp = 0;
+    if (k >= 0x80 && k <= 0xAF) cp = 0x0410u + (uint32_t)(k - 0x80);      /* А..Я, а..п */
+    else if (k >= 0xE0 && k <= 0xEF) cp = 0x0440u + (uint32_t)(k - 0xE0); /* р..я */
+    else if (k == 0xF0) cp = 0x0401u;                                     /* Ё */
+    else if (k == 0xF1) cp = 0x0451u;                                     /* ё */
+    else if (k == 0xFC) cp = 0x2116u;                                     /* № */
+    if (!cp) return;
+    if (cp < 0x800u) {
+        out.push_back((char)(0xC0u | (cp >> 6)));
+        out.push_back((char)(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back((char)(0xE0u | (cp >> 12)));
+        out.push_back((char)(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back((char)(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+static void pop_utf8_char(std::string &s) {
+    while (!s.empty()) {
+        unsigned char c = (unsigned char)s.back();
+        s.pop_back();
+        if ((c & 0xC0u) != 0x80u) break;
+    }
+}
 
 static const char *MASTER_CSS = R"CSS(
 html { display: block; height: 100%; }
@@ -84,8 +145,8 @@ body { background: #f8fafc; color: #0f172a; margin: 0; font-family: sans-serif; 
 .note { margin-top: 12px; padding: 8px 12px; background: #eff6ff; border-left: 3px solid #2563eb; font-size: 13px; color: #334155; }
 </style></head><body>
 <div class="hero">
-  <h1>CravgOS 0.12.0 &mdash; litehtml Web Browser</h1>
-  <p>Native C++ ELF64 engine: HTML5 (gumbo) &bull; CSS3 Flexbox/Var &bull; Tabs &amp; LRU Cache &bull; HTTPS TLS 1.2</p>
+  <h1>CravgOS 0.13.0 &mdash; litehtml Web Browser</h1>
+  <p>Native C++ ELF64: HTML5 &bull; CSS3 &bull; HTTP gzip &bull; WebP/PNG/JPEG &bull; Unlimited Downloads &bull; RU/EN (Alt+Shift)</p>
 </div>
 <div class="wrap">
   <div class="searchbox">
@@ -97,7 +158,7 @@ body { background: #f8fafc; color: #0f172a; margin: 0; font-family: sans-serif; 
   </div>
   <div class="grid">
     <div class="card">
-      <h3>Popular Sites (HTTPS / HTTP)</h3>
+      <h3>Popular Sites (HTTPS / HTTP + gzip)</h3>
       <ul>
         <li><a href="https://en.wikipedia.org/wiki/Main_Page">Wikipedia (English)</a></li>
         <li><a href="https://ru.wikipedia.org/wiki/%D0%97%D0%B0%D0%B3%D0%BB%D0%B0%D0%B2%D0%BD%D0%B0%D1%8F_%D1%81%D1%82%D1%80%D0%B0%D0%BD%D0%B8%D1%86%D0%B0">Википедия (Русская)</a></li>
@@ -107,18 +168,19 @@ body { background: #f8fafc; color: #0f172a; margin: 0; font-family: sans-serif; 
       </ul>
     </div>
     <div class="card">
-      <h3>Local &amp; Offline Pages</h3>
+      <h3>Downloads, Bookmarks &amp; Apps</h3>
       <ul>
+        <li><a href="about:downloads"><b>Downloads (/downloads)</b> &mdash; Photos, Video, Audio</a></li>
+        <li><a href="about:bookmarks"><b>Bookmarks (/etc/liteweb.bm)</b></a></li>
         <li><a href="about:demo">CSS3, Flexbox &amp; Кириллица Showcase</a></li>
-        <li><a href="iso:///share/v011.txt">ISO9660: /share/v011.txt</a></li>
-        <li><a href="file:///etc/fstab">System: /etc/fstab</a></li>
-        <li><a href="file:///etc/cravgwm/rc.xml">WM Config: /etc/cravgwm/rc.xml</a></li>
+        <li><a href="cravg://open?app=cravgview">Open CravgView (Photo Viewer)</a></li>
+        <li><a href="cravg://open?app=cravgmedia">Open CravgMedia (MP3 / OGG / MPEG-1)</a></li>
       </ul>
     </div>
   </div>
   <div class="note">
-    <span class="badge">TIP</span> Ctrl+L &mdash; URL, Ctrl+T / Ctrl+W &mdash; вкладки, Esc &mdash; стоп, Backspace &mdash; назад.
-    Кэш страниц и рендера (<b>litehtml 0.10</b> в <code>kheap</code>).
+    <span class="badge">TIP</span> Ctrl+L &mdash; URL, Ctrl+F &mdash; поиск, Ctrl+T / Ctrl+W &mdash; вкладки, Alt+Shift &mdash; RU/EN,
+    Правый клик по картинке &mdash; сохранить в <code>/downloads</code>.
   </div>
 </div></body></html>)HTML";
 
@@ -135,9 +197,9 @@ th { background: #1e293b; color: #ffffff; border: 1px solid #334155; padding: 6p
 td { border: 1px solid #cbd5e1; padding: 6px; }
 .ok { color: #15803d; font-weight: bold; }
 </style></head><body>
-<div class="bar"><b>CravgOS 0.12.0 CSS3 Engine Test</b> <a href="about:start">&larr; Back to Start</a></div>
+<div class="bar"><b>CravgOS 0.13.0 CSS3 Engine Test</b> <a href="about:start">&larr; Back to Start</a></div>
 <h1>Заголовок H1 &mdash; Кириллица и Латиница</h1>
-<p>Браузер <b>litehtml</b> в CravgOS 0.12.0 рендерит HTML5-дерево (парсер <code>gumbo</code>), каскадные таблицы стилей <b>CSS3</b>,
+<p>Браузер <b>litehtml</b> в CravgOS 0.13.0 рендерит HTML5-дерево (парсер <code>gumbo</code>), каскадные таблицы стилей <b>CSS3</b>,
 флексбоксы (<code>display: flex</code>), таблицы и сглаженные пропорциональные шрифты разных кеглей (12&ndash;32 px).</p>
 <div class="cols">
   <div class="box">
@@ -452,27 +514,30 @@ public:
         ci.tried = true;
         if (full.compare(0, 7, "file://") == 0) {
             std::string p = full.substr(7);
-            static cravg_u8 fbuf[8192];
-            int n = api->fs_read(p.c_str(), fbuf, sizeof fbuf);
-            if (n > 0) {
-                int sf = api->img_decode_surf(fbuf, (cravg_u32)n, &ci.w, &ci.h);
-                if (sf <= 0) {
-                    sf = api->gfx_load_bmp(fbuf, n);
-                    if (sf > 0) api->gfx_pixels(sf, &ci.w, &ci.h);
-                }
+            cravg_u32 sz = 0;
+            cravg_u8 *d = api->fs_read_alloc ? api->fs_read_alloc(p.c_str(), &sz) : nullptr;
+            if (d && sz > 0) {
+                int sf = decode_any_img(api, d, sz, &ci.w, &ci.h);
                 if (sf > 0) ci.surf = sf;
+                api->free(d);
+            } else if (!api->fs_read_alloc) {
+                static cravg_u8 fbuf[8192];
+                int n = api->fs_read(p.c_str(), fbuf, sizeof fbuf);
+                if (n > 0) {
+                    int sf = decode_any_img(api, fbuf, (cravg_u32)n, &ci.w, &ci.h);
+                    if (sf > 0) ci.surf = sf;
+                }
             }
         } else if (full.compare(0, 6, "iso://") == 0) {
             cravg_u32 sz = 0;
             cravg_u8 *d = api->iso_read_alloc(full.substr(6).c_str(), &sz);
             if (d) {
-                int sf = api->img_decode_surf(d, sz, &ci.w, &ci.h);
-                if (sf <= 0) { sf = api->gfx_load_bmp(d, (int)sz); if (sf > 0) api->gfx_pixels(sf, &ci.w, &ci.h); }
+                int sf = decode_any_img(api, d, sz, &ci.w, &ci.h);
                 if (sf > 0) ci.surf = sf;
                 api->free(d);
             }
-        } else if ((full.compare(0, 7, "http://") == 0 || full.compare(0, 8, "https://") == 0) && net_img_fetched < 6) {
-            /* пропускаем SVG/ICO — декодируем только PNG/JPEG/GIF/BMP */
+        } else if ((full.compare(0, 7, "http://") == 0 || full.compare(0, 8, "https://") == 0) && net_img_fetched < 10) {
+            /* пропускаем SVG/ICO — декодируем PNG/JPEG/GIF/WebP/BMP */
             std::string lo = full;
             for (char &ch : lo) ch = (char)tolower((unsigned char)ch);
             if (lo.find(".svg") == std::string::npos && lo.find(".ico") == std::string::npos) {
@@ -483,8 +548,7 @@ public:
                     cravg_u32 sz = 0; int st = 0; char ct[48];
                     cravg_u8 *d = api->http_get(full.c_str(), &sz, &st, ct, sizeof ct);
                     if (d && st == 200 && sz > 0) {
-                        int sf = api->img_decode_surf(d, sz, &ci.w, &ci.h);
-                        if (sf <= 0) { sf = api->gfx_load_bmp(d, (int)sz); if (sf > 0) api->gfx_pixels(sf, &ci.w, &ci.h); }
+                        int sf = decode_any_img(api, d, sz, &ci.w, &ci.h);
                         if (sf > 0) ci.surf = sf;
                     }
                     if (d) api->free(d);
@@ -845,6 +909,12 @@ public:
     std::string pending_parse_url;
     std::string pending_parse_status;
 
+    /* Поиск по странице (Ctrl+F) и закладки */
+    bool find_open = false;
+    std::string find_buf;
+    int find_matches = 0;
+    int find_idx = 0;
+
     std::vector<std::string> hist;
     int hist_idx = -1;
     std::vector<BtnHit> btns;
@@ -1071,6 +1141,189 @@ public:
         page_status_msg = status_msg = msg;
     }
 
+    static bool is_img_ext(const std::string &s) {
+        auto ew = [&](const char *suf) { size_t l = strlen(suf); return s.size() >= l && strcasecmp(s.c_str() + s.size() - l, suf) == 0; };
+        return ew(".png") || ew(".jpg") || ew(".jpeg") || ew(".gif") || ew(".webp") || ew(".bmp");
+    }
+    static bool is_media_ext(const std::string &s) {
+        auto ew = [&](const char *suf) { size_t l = strlen(suf); return s.size() >= l && strcasecmp(s.c_str() + s.size() - l, suf) == 0; };
+        return ew(".mp3") || ew(".wav") || ew(".ogg") || ew(".mpg") || ew(".mpeg") || ew(".cva");
+    }
+    static std::string sanitize_fname(const std::string &url, const std::string &ctype) {
+        std::string u = url;
+        size_t q = u.find_first_of("?#");
+        if (q != std::string::npos) u = u.substr(0, q);
+        size_t slash = u.rfind('/');
+        std::string raw = (slash != std::string::npos && slash + 1 < u.size()) ? u.substr(slash + 1) : "download";
+        std::string fn;
+        for (char c : raw) {
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') fn.push_back(c);
+            else if (fn.empty() || fn.back() != '_') fn.push_back('_');
+        }
+        while (!fn.empty() && fn[0] == '.') fn.erase(fn.begin());
+        if (fn.empty()) fn = "download";
+        if (fn.find('.') == std::string::npos) {
+            if (ctype.find("png") != std::string::npos) fn += ".png";
+            else if (ctype.find("jpeg") != std::string::npos || ctype.find("jpg") != std::string::npos) fn += ".jpg";
+            else if (ctype.find("webp") != std::string::npos) fn += ".webp";
+            else if (ctype.find("gif") != std::string::npos) fn += ".gif";
+            else if (ctype.find("bmp") != std::string::npos) fn += ".bmp";
+            else if (ctype.find("mpeg") != std::string::npos && ctype.find("audio") != std::string::npos) fn += ".mp3";
+            else if (ctype.find("video/mpeg") != std::string::npos) fn += ".mpg";
+            else if (ctype.find("ogg") != std::string::npos) fn += ".ogg";
+            else if (ctype.find("wav") != std::string::npos) fn += ".wav";
+            else fn += ".bin";
+        }
+        if (fn.size() > 44) {
+            size_t dot = fn.rfind('.');
+            std::string ext = (dot != std::string::npos && fn.size() - dot <= 6) ? fn.substr(dot) : "";
+            fn = fn.substr(0, 44 - ext.size()) + ext;
+        }
+        return fn;
+    }
+
+    bool is_bookmarked(const std::string &u) {
+        if (!api->fs_read_alloc || !api->fs_exists("/etc/liteweb.bm")) return false;
+        cravg_u32 sz = 0;
+        cravg_u8 *d = api->fs_read_alloc("/etc/liteweb.bm", &sz);
+        if (!d) return false;
+        std::string s((const char *)d, sz);
+        api->free(d);
+        return s.find("|" + u + "\n") != std::string::npos;
+    }
+
+    void toggle_bookmark() {
+        if (cur_url.empty()) return;
+        if (!api->fs_exists("/etc")) api->fs_mkdir("/etc");
+        std::string cur;
+        if (api->fs_read_alloc && api->fs_exists("/etc/liteweb.bm")) {
+            cravg_u32 sz = 0;
+            cravg_u8 *d = api->fs_read_alloc("/etc/liteweb.bm", &sz);
+            if (d) { cur.assign((const char *)d, sz); api->free(d); }
+        }
+        std::string needle = "|" + cur_url + "\n";
+        size_t pos = cur.find(needle);
+        if (pos != std::string::npos) {
+            size_t ls = cur.rfind('\n', pos);
+            ls = (ls == std::string::npos) ? 0 : ls + 1;
+            cur.erase(ls, pos + needle.size() - ls);
+            api->fs_write("/etc/liteweb.bm", cur.data(), (int)cur.size(), 0);
+            status_msg = "Bookmark removed";
+        } else {
+            std::string ttl = container.page_title.empty() ? cur_url : container.page_title;
+            for (char &c : ttl) if (c == '|' || c == '\n' || c == '\r') c = ' ';
+            cur += ttl + "|" + cur_url + "\n";
+            api->fs_write("/etc/liteweb.bm", cur.data(), (int)cur.size(), 0);
+            status_msg = "Bookmarked: " + ttl;
+        }
+    }
+
+    std::string build_downloads_html() {
+        std::string h = "<!DOCTYPE html><html><head><title>Downloads</title><style>"
+                        "body{font-family:sans-serif;margin:14px;background:#f8fafc;color:#0f172a;}"
+                        "table{width:100%;border-collapse:collapse;background:#fff;}"
+                        "th{background:#1e293b;color:#fff;padding:6px;text-align:left;}"
+                        "td{border-bottom:1px solid #cbd5e1;padding:6px;font-size:14px;}"
+                        ".btn{display:inline-block;padding:2px 8px;background:#2563eb;color:#fff;text-decoration:none;margin-right:4px;}"
+                        ".del{background:#dc2626;}</style></head><body>"
+                        "<h2>Downloads (/downloads)</h2>"
+                        "<p><a href=\"about:start\">&larr; Start</a> &bull; <a href=\"about:bookmarks\">Bookmarks</a></p>";
+        if (api->fs_list_dir) {
+            char lbuf[2048];
+            int cnt = api->fs_list_dir("/downloads", lbuf, (int)sizeof lbuf);
+            if (cnt > 0) {
+                h += "<table><tr><th>File</th><th>Actions</th></tr>";
+                const char *p = lbuf;
+                while (*p) {
+                    std::string nm;
+                    while (*p && *p != '\n') nm.push_back(*p++);
+                    if (*p == '\n') p++;
+                    if (nm.empty() || nm.back() == '/') continue;
+                    std::string full = "/downloads/" + nm;
+                    h += "<tr><td><b>" + html_escape(nm) + "</b></td><td>";
+                    if (is_img_ext(nm)) {
+                        h += "<a class=\"btn\" href=\"cravg://open?app=cravgview&path=" + html_escape(full) + "\">Open in CravgView</a>";
+                    } else if (is_media_ext(nm)) {
+                        h += "<a class=\"btn\" href=\"cravg://open?app=cravgmedia&path=" + html_escape(full) + "\">Play in CravgMedia</a>";
+                    } else {
+                        h += "<a class=\"btn\" href=\"file://" + html_escape(full) + "\">View</a>";
+                    }
+                    h += "<a class=\"btn del\" href=\"cravg://del?path=" + html_escape(full) + "\">Delete</a></td></tr>";
+                }
+                h += "</table>";
+            } else {
+                h += "<p><i>No downloaded files yet. Click any image/MP3/OGG/MPEG-1/STP link or right-click an image to save!</i></p>";
+            }
+        }
+        h += "</body></html>";
+        return h;
+    }
+
+    std::string build_bookmarks_html() {
+        std::string h = "<!DOCTYPE html><html><head><title>Bookmarks</title><style>"
+                        "body{font-family:sans-serif;margin:14px;background:#f8fafc;color:#0f172a;}"
+                        "li{margin:6px 0;font-size:15px;}.del{color:#dc2626;margin-left:8px;font-size:12px;}</style></head><body>"
+                        "<h2>Bookmarks (/etc/liteweb.bm)</h2>"
+                        "<p><a href=\"about:start\">&larr; Start</a> &bull; <a href=\"about:downloads\">Downloads</a></p><ul>";
+        int cnt = 0;
+        if (api->fs_read_alloc && api->fs_exists("/etc/liteweb.bm")) {
+            cravg_u32 sz = 0;
+            cravg_u8 *d = api->fs_read_alloc("/etc/liteweb.bm", &sz);
+            if (d) {
+                std::string s((const char *)d, sz);
+                api->free(d);
+                size_t p = 0;
+                while (p < s.size()) {
+                    size_t nl = s.find('\n', p);
+                    if (nl == std::string::npos) nl = s.size();
+                    std::string line = s.substr(p, nl - p);
+                    p = nl + 1;
+                    size_t bar = line.find('|');
+                    if (bar != std::string::npos && bar + 1 < line.size()) {
+                        std::string ttl = line.substr(0, bar);
+                        std::string u = line.substr(bar + 1);
+                        h += "<li><a href=\"" + html_escape(u) + "\">" + html_escape(ttl) + "</a> "
+                             "<small>(" + html_escape(u) + ")</small>"
+                             "<a class=\"del\" href=\"cravg://bmdel?idx=" + std::to_string(cnt) + "\">[remove]</a></li>";
+                        cnt++;
+                    }
+                }
+            }
+        }
+        if (cnt == 0) h += "<li><i>No bookmarks yet. Click the [*] button in the toolbar to bookmark any page!</i></li>";
+        h += "</ul></body></html>";
+        return h;
+    }
+
+    void run_find(bool next_match) {
+        if (find_buf.empty() || last_html.empty()) { find_matches = 0; find_idx = 0; return; }
+        std::string hay = last_html, ndl = find_buf;
+        for (char &c : hay) c = (char)tolower((unsigned char)c);
+        for (char &c : ndl) c = (char)tolower((unsigned char)c);
+        /* Считаем вхождения вне HTML-тегов */
+        std::vector<size_t> hits;
+        bool in_tag = false;
+        for (size_t i = 0; i < hay.size(); i++) {
+            if (hay[i] == '<') { in_tag = true; continue; }
+            if (hay[i] == '>') { in_tag = false; continue; }
+            if (!in_tag && i + ndl.size() <= hay.size() && hay.compare(i, ndl.size(), ndl) == 0) {
+                hits.push_back(i);
+                i += ndl.size() - 1;
+            }
+        }
+        find_matches = (int)hits.size();
+        if (find_matches == 0) { find_idx = 0; status_msg = "Find: 0 matches for '" + find_buf + "'"; return; }
+        if (next_match) find_idx = (find_idx + 1) % find_matches;
+        else if (find_idx >= find_matches) find_idx = 0;
+        int vh = win_h - TOP_H - BH;
+        if (doc_h > vh && !hay.empty()) {
+            scroll_y = (int)((long long)hits[(size_t)find_idx] * (doc_h - vh) / (long long)hay.size());
+            clamp_scroll();
+            doc_dirty = true;
+        }
+        status_msg = "Find '" + find_buf + "': match " + std::to_string(find_idx + 1) + "/" + std::to_string(find_matches);
+    }
+
     void finish_http_page(const std::string &url, const cravg_u8 *body, cravg_u32 sz, int st, const char *ct, bool from_cache = false) {
         if (!body || sz == 0) {
             show_net_error(url, st, nullptr);
@@ -1078,26 +1331,42 @@ public:
         }
         std::string ctype = ct ? ct : "";
         for (char &ch : ctype) ch = (char)tolower((unsigned char)ch);
+        bool is_img = (ctype.find("image/") != std::string::npos) || is_img_ext(url);
+        bool is_med = (ctype.find("audio/") != std::string::npos) || (ctype.find("video/") != std::string::npos) || is_media_ext(url);
         auto ends_with = [&](const char *suf) {
             size_t sl = strlen(suf);
             return url.size() >= sl && strcasecmp(url.c_str() + url.size() - sl, suf) == 0;
         };
-        if (ends_with(".stp") || ends_with(".wav") || ends_with(".cva") || ends_with(".bmp") ||
-            ctype.find("application/octet-stream") != std::string::npos) {
-            size_t slash = url.rfind('/');
-            std::string fn = (slash != std::string::npos && slash + 1 < url.size()) ? url.substr(slash + 1) : "download.bin";
-            if (fn.size() > 15) fn = fn.substr(0, 15);
+        bool is_bin = is_img || is_med || ends_with(".stp") || ends_with(".elf") || ends_with(".zip") ||
+                      ends_with(".bin") || ctype.find("application/octet-stream") != std::string::npos;
+
+        if (is_bin) {
+            std::string fn = sanitize_fname(url, ctype);
             std::string dst = "/downloads/" + fn;
-            bool saved = false;
-            if (sz <= 8192) {
-                if (!api->fs_exists("/downloads")) api->fs_mkdir("/downloads");
-                saved = (api->fs_write(dst.c_str(), body, (int)sz, 0) == (int)sz);
-            }
-            std::string dlp = "<!DOCTYPE html><html><head><title>Download: " + html_escape(fn) + "</title></head><body>"
-                              "<h2>Downloaded File</h2><p><b>Name:</b> " + html_escape(fn) + " (" + std::to_string(sz) + " B)</p>"
+            if (!api->fs_exists("/downloads")) api->fs_mkdir("/downloads");
+            bool saved = (api->fs_write(dst.c_str(), body, (int)sz, 0) == (int)sz);
+            std::string sz_str = (sz >= 1024u * 1024u)
+                ? (std::to_string(sz / (1024u * 1024u)) + "." + std::to_string((sz % (1024u * 1024u)) * 10u / (1024u * 1024u)) + " MiB")
+                : (sz >= 1024u ? (std::to_string(sz / 1024u) + " KiB") : (std::to_string(sz) + " B"));
+            std::string dlp = "<!DOCTYPE html><html><head><title>Downloaded: " + html_escape(fn) + "</title><style>"
+                              "body{font-family:sans-serif;margin:16px;background:#f8fafc;color:#0f172a;}"
+                              ".btn{display:inline-block;padding:6px 12px;background:#2563eb;color:#fff;text-decoration:none;margin-right:6px;}"
+                              ".ok{color:#15803d;font-weight:bold;}</style></head><body>"
+                              "<h2>Downloaded File</h2>"
+                              "<p><b>Name:</b> " + html_escape(fn) + " (" + sz_str + " / " + std::to_string(sz) + " B)</p>"
                               "<p><b>Type:</b> " + html_escape(ctype.empty() ? "binary" : ctype) + "</p>"
-                              "<p><b>Status:</b> " + (saved ? ("Saved to <code>" + html_escape(dst) + "</code>") : "Too large for 8 KiB RAMFS") + "</p>"
-                              "<p><a href=\"about:start\">&larr; Back to Start</a></p></body></html>";
+                              "<p><b>Status:</b> " + (saved ? ("<span class=\"ok\">Saved to</span> <code>" + html_escape(dst) + "</code>") : "Out of memory writing RAMFS") + "</p>";
+            if (saved && is_img) {
+                dlp += "<p><a class=\"btn\" href=\"cravg://open?app=cravgview&path=" + html_escape(dst) + "\">Open in CravgView</a>"
+                       "<a class=\"btn\" href=\"about:downloads\">All Downloads</a></p>"
+                       "<p><img src=\"file://" + html_escape(dst) + "\" /></p>";
+            } else if (saved && is_med) {
+                dlp += "<p><a class=\"btn\" href=\"cravg://open?app=cravgmedia&path=" + html_escape(dst) + "\">Play in CravgMedia</a>"
+                       "<a class=\"btn\" href=\"about:downloads\">All Downloads</a></p>";
+            } else {
+                dlp += "<p><a class=\"btn\" href=\"about:downloads\">All Downloads</a> <a href=\"about:start\">&larr; Start</a></p>";
+            }
+            dlp += "</body></html>";
             set_html(dlp, url);
         } else if (ctype.find("text/plain") != std::string::npos) {
             set_html("<html><head><title>" + html_escape(url) + "</title></head><body><pre>" +
@@ -1107,7 +1376,6 @@ public:
             if (!from_cache) cache_put(fetch_url.empty() ? url : fetch_url, url, st, ctype, hstr);
             std::string st_txt = "HTTP " + std::to_string(st) + " (" + std::to_string(sz) + " B" + (from_cache ? ", cache" : "") + ")";
             if (use_async && !from_cache && sz > 32768u) {
-                /* Уступаем 1 кадр WM перед тяжёлым парсингом, чтобы сразу показать "Rendering..." */
                 pending_parse_html = std::move(hstr);
                 pending_parse_url = url;
                 pending_parse_status = st_txt;
@@ -1130,6 +1398,54 @@ public:
             url = (url[0] == '/' ? "file://" : "https://") + url;
         }
 
+        if (url.compare(0, 8, "cravg://") == 0) {
+            auto get_param = [&](const char *key) -> std::string {
+                std::string k = std::string(key) + "=";
+                size_t p = url.find(k);
+                if (p == std::string::npos) return "";
+                p += k.size();
+                size_t e = url.find('&', p);
+                return litehtml::url::decode(e == std::string::npos ? url.substr(p) : url.substr(p, e - p));
+            };
+            if (url.compare(0, 12, "cravg://open") == 0 && api->wm_launch) {
+                std::string appn = get_param("app");
+                std::string pth = get_param("path");
+                std::string cmd = pth.empty() ? appn : (appn + " " + pth);
+                if (!cmd.empty()) {
+                    api->wm_launch(cmd.c_str());
+                    status_msg = "Launched: " + cmd;
+                }
+            } else if (url.compare(0, 11, "cravg://del") == 0) {
+                std::string pth = get_param("path");
+                if (!pth.empty()) api->fs_remove(pth.c_str());
+                navigate("about:downloads", false, true);
+            } else if (url.compare(0, 13, "cravg://bmdel") == 0) {
+                int del_i = atoi(get_param("idx").c_str());
+                if (api->fs_read_alloc && api->fs_exists("/etc/liteweb.bm")) {
+                    cravg_u32 sz = 0;
+                    cravg_u8 *d = api->fs_read_alloc("/etc/liteweb.bm", &sz);
+                    if (d) {
+                        std::string s((const char *)d, sz), out_s;
+                        api->free(d);
+                        size_t p = 0; int idx = 0;
+                        while (p < s.size()) {
+                            size_t nl = s.find('\n', p);
+                            if (nl == std::string::npos) nl = s.size();
+                            std::string line = s.substr(p, nl - p);
+                            p = nl + 1;
+                            if (line.find('|') != std::string::npos) {
+                                if (idx != del_i) out_s += line + "\n";
+                                idx++;
+                            }
+                        }
+                        api->fs_write("/etc/liteweb.bm", out_s.data(), (int)out_s.size(), 0);
+                    }
+                }
+                navigate("about:bookmarks", false, true);
+            }
+            return;
+        }
+
         cur_url = url;
         url_buf = url;
         url_focus = false;
@@ -1143,7 +1459,17 @@ public:
 
         if (url == "about:start") {
             set_html(ABOUT_START_HTML, url);
-            page_status_msg = status_msg = "Start Page (litehtml 0.10)";
+            page_status_msg = status_msg = "Start Page (CravgOS 0.13.0)";
+            return;
+        }
+        if (url == "about:downloads") {
+            set_html(build_downloads_html(), url);
+            page_status_msg = status_msg = "Downloads (/downloads)";
+            return;
+        }
+        if (url == "about:bookmarks") {
+            set_html(build_bookmarks_html(), url);
+            page_status_msg = status_msg = "Bookmarks (/etc/liteweb.bm)";
             return;
         }
         if (url == "about:demo") {
@@ -1326,8 +1652,7 @@ public:
                 sub_done++;
                 if (body && st == 200 && sz > 0) {
                     CachedImg ci; ci.tried = true;
-                    int sf = api->img_decode_surf(body, sz, &ci.w, &ci.h);
-                    if (sf <= 0) { sf = api->gfx_load_bmp(body, (int)sz); if (sf > 0) api->gfx_pixels(sf, &ci.w, &ci.h); }
+                    int sf = decode_any_img(api, body, sz, &ci.w, &ci.h);
                     if (sf > 0) {
                         ci.surf = sf;
                         auto it = container.img_cache.find(done_url);
@@ -1479,7 +1804,8 @@ public:
         if (fetch_kind != FETCH_NONE || has_pending_parse) add_btn("X", 0xDC2626, 7);
         else add_btn("R", 0x334155, 3);
         add_btn("Home", 0x334155, 4);
-        add_btn("Demo", 0x0F766E, 5);
+        add_btn("DL", 0x0F766E, 8);
+        add_btn("*", is_bookmarked(cur_url) ? 0xCA8A04 : 0x334155, 9);
 
         int gw = 34, gx = w - gw - 6;
         btns.push_back({gx, by, gw, 22, "Go", 0x2563EB, 6});
@@ -1557,14 +1883,20 @@ public:
             dc.fill_rect(vw + 2, ty, SB - 4, th, 0x38BDF8, 255);
         }
 
-        /* 4. Строка состояния */
+        /* 4. Строка состояния (или панель поиска Ctrl+F) */
         dc.fill_rect(0, h - BH, w, BH, 0x1E293B, 255);
         dc.fill_rect(0, h - BH, w, 1, 0x334155, 255);
-        std::string st = !container.hover_url.empty() ? container.hover_url
-                         : ((container.page_title.empty() ? cur_url : container.page_title) + "  |  " + status_msg);
+        std::string st;
+        if (find_open) {
+            st = "Find (Enter=next, Esc=close): " + find_buf + "_";
+            if (!find_buf.empty()) st += "   [" + std::to_string(find_matches) + " matches]";
+        } else {
+            st = !container.hover_url.empty() ? container.hover_url
+                 : ((container.page_title.empty() ? cur_url : container.page_title) + "  |  " + status_msg);
+        }
         if (fp.hdr && tab_f >= 0) {
             fp.draw_text(px, sw, sh, 6, h - BH + 2, w - 6, h - 1, tab_f, 8, h - BH + 4, st.c_str(),
-                         container.hover_url.empty() ? 0xCBD5E1 : 0x38BDF8);
+                         find_open ? 0xFACC15 : (container.hover_url.empty() ? 0xCBD5E1 : 0x38BDF8));
         }
     }
 
@@ -1621,6 +1953,8 @@ public:
                         else if (b.act == 5) navigate("about:demo", true, false);
                         else if (b.act == 6) navigate(url_buf, true, false);
                         else if (b.act == 7) { cancel_fetch(); status_msg = "Cancelled"; }
+                        else if (b.act == 8) navigate("about:downloads", true, false);
+                        else if (b.act == 9) toggle_bookmark();
                         return 1;
                     }
                 }
@@ -1657,13 +1991,30 @@ public:
                 return 1;
             }
         }
+        /* Правый клик по ссылке/картинке -> скачать напрямую в /downloads */
+        if (ev == CRAVG_MEV_DOWN && (btn & 2) && y >= TOP_H && y < win_h - BH) {
+            if (!container.hover_url.empty()) {
+                navigate(container.hover_url, true, false);
+                return 1;
+            }
+            if (!container.img_cache.empty()) {
+                for (const auto &kv : container.img_cache) {
+                    if (kv.second.surf > 0 && (kv.first.compare(0, 7, "http://") == 0 || kv.first.compare(0, 8, "https://") == 0)) {
+                        navigate(kv.first, true, false);
+                        return 1;
+                    }
+                }
+            }
+        }
         return 0;
     }
 
     int key(int k, int mods, int base) {
         int b = base ? base : k;
         if (b >= 'A' && b <= 'Z') b += 32;
-        if ((mods & 2) && b == 'l') { url_focus = true; url_sel_all = true; focused_input = nullptr; return 1; }
+        if ((mods & 2) && b == 'l') { find_open = false; url_focus = true; url_sel_all = true; focused_input = nullptr; return 1; }
+        if ((mods & 2) && b == 'f') { find_open = true; url_focus = false; focused_input = nullptr; return 1; }
+        if ((mods & 2) && b == 'd') { toggle_bookmark(); return 1; }
         if ((mods & 2) && b == 't') { new_tab("about:start"); return 1; }
         if ((mods & 2) && b == 'w') { close_tab(active_tab); return 1; }
         if ((mods & 2) && b == 'a' && url_focus) { url_sel_all = true; return 1; }
@@ -1677,28 +2028,36 @@ public:
                     if (url_sel_all) { url_buf.clear(); url_sel_all = false; }
                     url_buf += cl; return 1;
                 }
+                if (find_open) { find_buf += cl; run_find(false); return 1; }
                 if (focused_input) { focused_input->value += cl; doc_dirty = true; return 1; }
             }
+        }
+        if (find_open) {
+            if (k == 27) { find_open = false; status_msg = page_status_msg; return 1; }
+            if (k == 10 || k == 13) { run_find(true); return 1; }
+            if (k == 8) { pop_utf8_char(find_buf); run_find(false); return 1; }
+            if (k >= 32 && k < 256) { append_key_utf8(find_buf, k); run_find(false); return 1; }
+            return 0;
         }
         if (url_focus) {
             if (k == 27) { url_focus = false; url_sel_all = false; url_buf = cur_url; return 1; }
             if (k == 10 || k == 13) { url_sel_all = false; navigate(url_buf, true, false); return 1; }
             if (k == 8) {
                 if (url_sel_all) { url_buf.clear(); url_sel_all = false; }
-                else if (!url_buf.empty()) url_buf.pop_back();
+                else pop_utf8_char(url_buf);
                 return 1;
             }
-            if (k >= 32 && k < 127) {
+            if (k >= 32 && k < 256) {
                 if (url_sel_all) { url_buf.clear(); url_sel_all = false; }
-                url_buf.push_back((char)k); return 1;
+                append_key_utf8(url_buf, k); return 1;
             }
             return 0;
         }
         if (focused_input) {
             if (k == 27) { focused_input = nullptr; doc_dirty = true; return 1; }
             if (k == 10 || k == 13) { submit_form(focused_input); return 1; }
-            if (k == 8) { if (!focused_input->value.empty()) { focused_input->value.pop_back(); doc_dirty = true; } return 1; }
-            if (k >= 32 && k < 127) { focused_input->value.push_back((char)k); doc_dirty = true; return 1; }
+            if (k == 8) { if (!focused_input->value.empty()) { pop_utf8_char(focused_input->value); doc_dirty = true; } return 1; }
+            if (k >= 32 && k < 256) { append_key_utf8(focused_input->value, k); doc_dirty = true; return 1; }
             return 0;
         }
         int pg = (win_h - TOP_H - BH) - 32;
@@ -1808,7 +2167,7 @@ extern "C" int cravg_main(const struct cravg_api *api, int mode, const char *arg
 
     LiteWebApp *app = new LiteWebApp(api);
     if (!app) return -1;
-    app->use_async = (api->struct_size >= sizeof(struct cravg_api) && api->http_async_start && api->http_async_step);
+    app->use_async = (api->http_async_start && api->http_async_step);
     app->navigate((args && *args) ? args : "about:start", true);
     strcpy(out->title, "CravgOS Web - litehtml");
     strcpy(out->class_name, "liteweb");

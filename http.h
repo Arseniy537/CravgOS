@@ -280,6 +280,8 @@ static int http_tls_dead(void) {
 }
 #endif
 
+static int (*http_gzip_fn)(const u8 *src, int src_len, u8 *dst, int dst_cap);
+
 static int http_build_req(char *req, int max, const char *host, int port, int https, const char *path) {
     int n = 0;
     h_apnd(req, &n, max, "GET "); h_apnd(req, &n, max, path);
@@ -295,6 +297,7 @@ static int http_build_req(char *req, int max, const char *host, int port, int ht
     }
     h_apnd(req, &n, max, "\r\nUser-Agent: " CRAVGOS_USER_AGENT "\r\nAccept: ");
     h_apnd(req, &n, max, http_accept);
+    if (http_gzip_fn) h_apnd(req, &n, max, "\r\nAccept-Encoding: gzip, identity");
     h_apnd(req, &n, max, "\r\nConnection: close\r\n\r\n");
     return n;
 }
@@ -315,11 +318,24 @@ static int http_finish_resp(struct hres *r, int https, int hdr_end, int clen) {
     r->status = st;
     http_hdr(http_buf, hdr_end, "location:", r->loc, sizeof r->loc);
     http_hdr(http_buf, hdr_end, "content-type:", r->ctype, sizeof r->ctype);
-    char te[24];
+    char te[24], ce[24];
     int body_len = total - hdr_end;
     if (http_hdr(http_buf, hdr_end, "transfer-encoding:", te, sizeof te) && ci_prefix(te, "chunked"))
         body_len = http_dechunk(http_buf, hdr_end, body_len);
     else if (clen >= 0 && clen < body_len) body_len = clen;
+    /* RFC 1952 gzip распаковка (использует свободный http_raw как временный буфер) */
+    if (http_gzip_fn && http_raw && http_rawmax > 16 && body_len >= 18 &&
+        http_hdr(http_buf, hdr_end, "content-encoding:", ce, sizeof ce) && ci_prefix(ce, "gzip")) {
+        int out_cap = http_rawmax - 1;
+        if (out_cap > http_max - hdr_end - 1) out_cap = http_max - hdr_end - 1;
+        if (out_cap > 0) {
+            int ulen = http_gzip_fn(http_buf + hdr_end, body_len, http_raw, out_cap);
+            if (ulen > 0) {
+                for (int k = 0; k < ulen; k++) http_buf[hdr_end + k] = http_raw[k];
+                body_len = ulen;
+            }
+        }
+    }
     r->body_off = hdr_end; r->body_len = body_len;
     http_buf[hdr_end + body_len] = 0;
     int is_html = 0, is_text = 0;
@@ -902,7 +918,7 @@ static int http_async_step(void) {
                 if (ha.hdr_end >= 0) http_parse_hdr_meta(ha.hdr_end, &ha.clen, &ha.is_chunked);
             }
             u32 now = ms_now();
-            if (http_rx_done(ha.https, ha.hdr_end, ha.clen, ha.is_chunked, rl) || now - ha.t_last > 8000 || now - ha.t_start > 40000) {
+            if (http_rx_done(ha.https, ha.hdr_end, ha.clen, ha.is_chunked, rl) || now - ha.t_last > 8000 || now - ha.t_start > 120000) {
 #ifdef HTTP_TLS
                 tls_up = 0; tls_closed = 1;
 #endif

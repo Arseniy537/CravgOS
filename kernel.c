@@ -450,6 +450,10 @@ static int atoi_(const char **s) {
     return n;
 }
 
+static u32 pci_read(u32 bus, u32 dev, u32 fn, u32 off);
+static void pci_write(u32 bus, u32 dev, u32 fn, u32 off, u32 v);
+#define FS_NO_STDLIB
+#define IMG_NO_STDLIB
 #define FS_ATTR __attribute__((section(".bss.xbig")))
 #include "fs.h"
 #include "storage.h"
@@ -481,8 +485,10 @@ static u32 mem_mib(void) {
     return 1u + ext / 1024u;
 }
 extern char _start16[], __bss_start[], __bss_end[], __bigbss_start[], __bigbss_end[];   /*SYMS*/
-static u32 ram_used_kib(void) {      /* статический след ядра: образ + .bss + большие буферы */
-    return ((u32)(__bss_end - _start16) + (u32)(__bigbss_end - __bigbss_start)) / 1024u;
+static u32 ram_used_kib(void) {      /* след ядра: образ + .bss + большие буферы + динамическая RAMFS */
+    int nf = 0, nd = 0, nb = 0;
+    fs_usage(&nf, &nd, &nb);
+    return ((u32)(__bss_end - _start16) + (u32)(__bigbss_end - __bigbss_start) + (u32)nb) / 1024u;
 }
 static void put_mib(u32 kib) { putu(kib / 1024); putc('.'); putu((kib % 1024) * 10 / 1024); }
 static int xml_get_attr(const char *s, int len, const char *tag, const char *attr, char *out, int max) {
@@ -1462,7 +1468,7 @@ static void cmd_cat(char *args) {
     int i = fs_resolve(a);
     if (i < 0) { fs_err(FS_ENOENT); return; }
     if (fsn[i].dir) { fs_err(FS_EISDIR); return; }
-    for (int k = 0; k < fsn[i].size; k++) {
+    for (u32 k = 0; k < fsn[i].size; k++) {
         char c = fsdata[i][k];
         if (c == '\t') puts("    "); else if (c != '\r') putc(c);
     }
@@ -3521,7 +3527,17 @@ static int web_c_dl_save(const char *path, char *outp, int omax, char *err, int 
         int m = 0; h_apnd(dst, &m, sizeof dst, "/downloads/");
         h_apnd(dst, &m, sizeof dst, web_dl_name[0] ? web_dl_name : "file.bin");
     }
-    if (streq(web_dl_kind, "img") && web_img_n > 0 && web_imgs[0].surf > 0 && (!ends_ci(dst, ".bmp") || web_dl_len > FS_FSZ)) {
+    if (web_dl_len > 0) {
+        int fi = fs_resolve(dst); if (fi < 0) fi = fs_create(dst, 0);
+        if (fi < 0 || fsn[fi].dir || fs_write(fi, (const char *)web_dl_buf, web_dl_len, 0) != web_dl_len) {
+            web_scpy(err, emax, "RAMFS out of memory or bad filename");
+            return 0;
+        }
+        fs_sync();
+        web_scpy(outp, omax, dst);
+        return 1;
+    }
+    if (streq(web_dl_kind, "img") && web_img_n > 0 && web_imgs[0].surf > 0) {
         static u8 bmp_tmp[FS_FSZ] XBSS;
         if (!ends_ci(dst, ".bmp")) {
             int k = 0; while (dst[k] && k < (int)sizeof dst - 5) { if (dst[k] == '.') { dst[k] = 0; break; } k++; }
@@ -3538,15 +3554,8 @@ static int web_c_dl_save(const char *path, char *outp, int omax, char *err, int 
         web_scpy(outp, omax, dst);
         return 1;
     }
-    if (web_dl_len > FS_FSZ) { web_scpy(err, emax, "file > 8192 B (RAMFS limit; use Install for .stp)"); return 0; }
-    int fi = fs_resolve(dst); if (fi < 0) fi = fs_create(dst, 0);
-    if (fi < 0 || fsn[fi].dir || fs_write(fi, (const char *)web_dl_buf, web_dl_len, 0) != web_dl_len) {
-        web_scpy(err, emax, "RAMFS full or bad filename");
-        return 0;
-    }
-    fs_sync();
-    web_scpy(outp, omax, dst);
-    return 1;
+    web_scpy(err, emax, "nothing downloaded");
+    return 0;
 }
 
 static int web_c_dl_save_img(int idx, const char *path, char *outp, int omax, char *err, int emax) {
@@ -3598,7 +3607,7 @@ static void web_c_img_info(int i, int *line, int *rows, char *alt, int amax, int
 
 static uintptr_t hi_lua_base, hi_save1_base, hi_save2_base, hi_media_base, hi_native_base, hi_gx_base = 0x1000000u;
 static u32 hi_lua_bytes, hi_media_bytes, hi_native_bytes, hi_gx_bytes;
-static u8 kheap_fallback[512u * 1024u] XBSS;
+static u8 kheap_fallback[256u * 1024u] XBSS;
 #define HI_GX_ARENA 1
 static void ram_arenas_calc(void) {
     u32 mb = mem_mib();
@@ -3610,7 +3619,9 @@ static void ram_arenas_calc(void) {
     u32 avail_mb = mb - 16u - reserve;
     if (avail_mb < 16u) return;
     u32 lua_mb = 0, med_mb = 0, nat_mb = 0;
-    if (mb >= 192u && avail_mb >= 128u) { lua_mb = 16u; med_mb = 2u; nat_mb = 48u; }
+    if (mb >= 512u && avail_mb >= 256u) { lua_mb = 16u; med_mb = 4u; nat_mb = 128u; }
+    else if (mb >= 256u && avail_mb >= 160u) { lua_mb = 16u; med_mb = 2u; nat_mb = 80u; }
+    else if (mb >= 192u && avail_mb >= 128u) { lua_mb = 16u; med_mb = 2u; nat_mb = 48u; }
     else if (mb >= 96u && avail_mb >= 72u) { lua_mb = 12u; med_mb = 2u; nat_mb = 24u; }
     else if (mb >= 56u && avail_mb >= 40u) { lua_mb = 8u; med_mb = 1u; nat_mb = 8u; }
     else { nat_mb = 4u; }
@@ -3676,9 +3687,9 @@ static void cpu_enable_sse(void) {
 static int abi_fs_read(const char *p, void *buf, int max_len) {
     int fi = fs_resolve(p);
     if (fi < 0 || fsn[fi].dir || !buf || max_len <= 0) return -1;
-    int n = fsn[fi].size;
+    int n = (int)fsn[fi].size;
     if (n > max_len) n = max_len;
-    for (int i = 0; i < n; i++) ((u8 *)buf)[i] = fsdata[fi][i];
+    if (n > 0 && fsdata[fi]) for (int i = 0; i < n; i++) ((u8 *)buf)[i] = fsdata[fi][i];
     return n;
 }
 static int abi_fs_write(const char *p, const void *buf, int len, int append) {
@@ -3706,6 +3717,15 @@ static cravg_u32 *abi_gfx_pixels(int s, int *w_out, int *h_out) {
     if (h_out) *h_out = gx_s[s].h;
     return gx_s[s].px;
 }
+static u32 abi_http_buf_sz(void) {
+    u64 hu = 0, hf = 0, ht = 0; u32 hb = 0;
+    kheap_stats(&hu, &hf, &ht, &hb);
+    if (hf >= 48ULL * 1024ULL * 1024ULL) return 16u * 1024u * 1024u;
+    if (hf >= 24ULL * 1024ULL * 1024ULL) return 8u * 1024u * 1024u;
+    if (hf >= 12ULL * 1024ULL * 1024ULL) return 4u * 1024u * 1024u;
+    if (hf >= 4ULL * 1024ULL * 1024ULL)  return 1u * 1024u * 1024u;
+    return 0;
+}
 static cravg_u8 *abi_http_get(const char *url, cravg_u32 *out_len, int *out_status, char *ctype_out, int ctype_cap) {
     if (out_len) *out_len = 0;
     if (out_status) *out_status = 0;
@@ -3715,11 +3735,13 @@ static cravg_u8 *abi_http_get(const char *url, cravg_u32 *out_len, int *out_stat
     struct hres r; r.url[0] = 0;
     u8 *prev_hb = http_buf, *prev_hr = http_raw;
     int prev_hm = http_max, prev_hrm = http_rawmax;
-    u8 *big_hb = (u8 *)kmalloc(1024u * 1024u);
-    u8 *big_hr = (u8 *)kmalloc(1024u * 1024u);
+    u32 bsz = abi_http_buf_sz();
+    if (bsz > 4u * 1024u * 1024u) bsz = 4u * 1024u * 1024u;
+    u8 *big_hb = bsz ? (u8 *)kmalloc(bsz) : 0;
+    u8 *big_hr = bsz ? (u8 *)kmalloc(bsz) : 0;
     if (big_hb && big_hr) {
-        http_buf = big_hb; http_max = (1024 * 1024) - 1;
-        http_raw = big_hr; http_rawmax = (1024 * 1024) - 1;
+        http_buf = big_hb; http_max = (int)bsz - 1;
+        http_raw = big_hr; http_rawmax = (int)bsz - 1;
     } else {
         http_buf = http_data; http_max = sizeof http_data - 1;
     }
@@ -3745,9 +3767,9 @@ static cravg_u8 *abi_http_get(const char *url, cravg_u32 *out_len, int *out_stat
 }
 static int abi_img_decode_surf(const cravg_u8 *data, cravg_u32 len, int *w_out, int *h_out) {
     if (!data || !len) return -1;
-    if (img_decode_gui(data, (int)len, IM_GUI_MAXW, IM_GUI_MAXH) != 0) return -1;
+    if (img_decode_gui(data, (int)len, IM_GUI_MAXW, IM_GUI_MAXH) != 0) { img_release_scratch(); return -1; }
     int s = gx_new(im_ow, im_oh);
-    if (s <= 0) return -1;
+    if (s <= 0) { img_release_scratch(); return -1; }
     u32 *px = gx_s[s].px;
     int tot = im_ow * im_oh;
     for (int p = 0; p < tot; p++) {
@@ -3762,6 +3784,7 @@ static int abi_img_decode_surf(const cravg_u8 *data, cravg_u32 len, int *w_out, 
     }
     if (w_out) *w_out = im_ow;
     if (h_out) *h_out = im_oh;
+    img_release_scratch();
     return s;
 }
 static const char *abi_clip_get(void) {
@@ -3794,11 +3817,12 @@ static int abi_http_async_start(const char *url) {
     if (!url || !url[0] || !nic_ok) return HE_CONNECT;
     abi_ha_prev_hb = http_buf; abi_ha_prev_hm = http_max;
     abi_ha_prev_hr = http_raw; abi_ha_prev_hrm = http_rawmax;
-    abi_ha_hb = (u8 *)kmalloc(1024u * 1024u);
-    abi_ha_hr = (u8 *)kmalloc(1024u * 1024u);
+    u32 bsz = abi_http_buf_sz();
+    abi_ha_hb = bsz ? (u8 *)kmalloc(bsz) : 0;
+    abi_ha_hr = bsz ? (u8 *)kmalloc(bsz) : 0;
     if (abi_ha_hb && abi_ha_hr) {
-        http_buf = abi_ha_hb; http_max = (1024 * 1024) - 1;
-        http_raw = abi_ha_hr; http_rawmax = (1024 * 1024) - 1;
+        http_buf = abi_ha_hb; http_max = (int)bsz - 1;
+        http_raw = abi_ha_hr; http_rawmax = (int)bsz - 1;
     } else {
         if (abi_ha_hb) { kfree(abi_ha_hb); abi_ha_hb = 0; }
         if (abi_ha_hr) { kfree(abi_ha_hr); abi_ha_hr = 0; }
@@ -3879,6 +3903,76 @@ static int abi_http_async_step(cravg_u8 **out_body, cravg_u32 *out_len, int *out
     return 0;
 }
 
+static char wm_launch_pending[256];
+static cravg_u8 *abi_fs_read_alloc(const char *p, cravg_u32 *size_out) {
+    if (size_out) *size_out = 0;
+    int fi = fs_resolve(p);
+    if (fi < 0 || fsn[fi].dir) return 0;
+    u32 sz = fsn[fi].size;
+    cravg_u8 *buf = (cravg_u8 *)kmalloc((u64)sz + 1u);
+    if (!buf) return 0;
+    if (sz > 0 && fsdata[fi]) for (u32 i = 0; i < sz; i++) buf[i] = fsdata[fi][i];
+    buf[sz] = 0;
+    if (size_out) *size_out = sz;
+    return buf;
+}
+static int abi_fs_list_dir(const char *dir, char *out_buf, int max_bytes) {
+    if (!out_buf || max_bytes <= 1) return -1;
+    out_buf[0] = 0;
+    int d = fs_resolve(dir && *dir ? dir : "/");
+    if (d < 0 || !fsn[d].dir) return -1;
+    int lst[FS_MAXN];
+    int cnt = fs_list(d, lst);
+    int pos = 0;
+    for (int i = 0; i < cnt; i++) {
+        int idx = lst[i];
+        int nl = slen(fsn[idx].name);
+        if (pos + nl + 3 >= max_bytes) break;
+        for (int k = 0; k < nl; k++) out_buf[pos++] = fsn[idx].name[k];
+        if (fsn[idx].dir) out_buf[pos++] = '/';
+        out_buf[pos++] = '\n';
+    }
+    out_buf[pos] = 0;
+    return cnt;
+}
+static int abi_kbd_layout(int mode) {
+    if (mode == 0) kbd_ru = 0;
+    else if (mode == 1) kbd_ru = 1;
+    else if (mode == 2) kbd_ru ^= 1;
+    return kbd_ru ? 1 : 0;
+}
+static int abi_wm_launch(const char *cmd) {
+    if (!cmd || !*cmd) return -1;
+    web_scpy(wm_launch_pending, (int)sizeof wm_launch_pending, cmd);
+    return 0;
+}
+static void abi_audio_status(int *playing, cravg_u32 *pos_ms, cravg_u32 *dur_ms, int *vol) {
+    audio_pump();
+    if (playing) *playing = aud_playing;
+    if (pos_ms) *pos_ms = audio_pos_ms();
+    if (dur_ms) *dur_ms = aud_wav_dur_ms;
+    if (vol) *vol = aud_vol;
+}
+static int kern_net_status(char *ip_out, int max) {
+    if (ip_out && max > 0) {
+        ip_out[0] = 0;
+        if (nic_ok && nip) {
+            int n = 0;
+            apnd_u(ip_out, &n, max, (nip >> 24) & 255); h_apnd(ip_out, &n, max, ".");
+            apnd_u(ip_out, &n, max, (nip >> 16) & 255); h_apnd(ip_out, &n, max, ".");
+            apnd_u(ip_out, &n, max, (nip >> 8) & 255);  h_apnd(ip_out, &n, max, ".");
+            apnd_u(ip_out, &n, max, nip & 255);
+        }
+    }
+    return nic_ok ? (nip ? 2 : 1) : 0;
+}
+static const char *kern_take_launch(char *dst, int max) {
+    if (!wm_launch_pending[0]) return 0;
+    web_scpy(dst, max, wm_launch_pending);
+    wm_launch_pending[0] = 0;
+    return dst;
+}
+
 static const struct cravg_api cravg_kernel_api = {
     CRAVG_ABI_VERSION, (cravg_u32)sizeof(struct cravg_api), CRAVGOS_VERSION,
     kmalloc, kcalloc, krealloc, kfree, kheap_stats,
@@ -3890,10 +3984,15 @@ static const struct cravg_api cravg_kernel_api = {
     abi_http_get, abi_img_decode_surf,
     audio_tone_nb, audio_play_wav_buf, audio_stop, audio_set_volume, audio_driver_name,
     abi_clip_get, abi_clip_set,
-    abi_http_async_start, abi_http_async_step, abi_http_async_cancel
+    abi_http_async_start, abi_http_async_step, abi_http_async_cancel,
+    abi_fs_read_alloc, abi_fs_list_dir, abi_kbd_layout, abi_wm_launch, abi_audio_status
 };
 
-#define LUA_HEAP_SIZE (2048 * 1024)
+#define OS_KBD_LAYOUT abi_kbd_layout
+#define OS_NET_STATUS kern_net_status
+#define NATIVE_TAKE_LAUNCH kern_take_launch
+
+#define LUA_HEAP_SIZE (384 * 1024)
 #define LUA_HEAP_ATTR XBSS
 #define LUA_EXT
 #define LUA_WEB
@@ -3934,7 +4033,7 @@ static void cmd_perf(char *args) {
     if (streq(sub, "log")) {
         int fi = fs_resolve("/home/perf.log");
         if (fi < 0 || fsn[fi].dir) { puts("perf: no /home/perf.log (run 'perf dump')\n"); return; }
-        for (int i = 0; i < fsn[fi].size; i++) putc((char)fsdata[fi][i]);
+        for (u32 i = 0; i < fsn[fi].size; i++) putc((char)fsdata[fi][i]);
         return;
     }
     if (streq(sub, "mark")) {
@@ -4096,7 +4195,7 @@ static void cmd_free(void) {
     } else {
         puts("Storage type     RAMFS volatile (no ATA disk)\n");
     }
-    puts("Filesystem       "); putu(nb); puts(" bytes in "); putu(nf); puts(" files (limit "); putu(FS_MAXN * FS_FSZ / 1024); puts(" KiB)\n");
+    puts("Filesystem       "); putu(nb); puts(" bytes in "); putu(nf); puts(" files (dynamic kheap, unlimited file size)\n");
     puts("Used by Cravgos  "); put_mib(used); puts(" MiB   ");
     putu(total ? used * 100 / total : 0); puts("%\n");
     puts("Free             "); put_mib(total > used ? total - used : 0); puts(" MiB\n");
@@ -4301,18 +4400,76 @@ static void cmd_play(char *args) {
 }
 static void cmd_lsblk(void) {
     puts("NAME        SIZE      FSTYPE     MOUNTPOINT\n");
-    puts("ram0        1024K     ramfs      /\n");
+    puts("ram0        dyn       ramfs      /\n");
     if (iso_present) {
         puts("cd0         ISO       iso9660    /iso ("); puts(iso_vol_id); puts(")\n");
     }
     if (ata_present) {
         puts("ata0        "); putu(ata_sectors_total / 2048u); puts("M");
         int pad = 9; while (pad-- > 0) putc(' ');
-        puts(ata_formatted ? "cravgfs2   " : "raw        ");
+        puts(ata_formatted ? "cravgfs3   " : "raw        ");
         puts(ata_mounted ? "/mnt\n" : "(unmounted)\n");
     } else {
         puts("ata0        0M        none       (not attached)\n");
     }
+    if (ata1_present) {
+        puts("ata1        "); putu(ata1_sectors_total / 2048u); puts("M         ");
+        puts(fat_vol.mounted ? "fat32      /mnt/fat\n" : "raw        (unmounted)\n");
+    }
+    if (ahci_present) {
+        puts("sda         "); putu(ahci_sectors_total / 2048u); puts("M         ");
+        puts(fat_vol.mounted ? "fat32/sata /mnt/fat\n" : "sata-ahci  (attached)\n");
+    }
+}
+static void cmd_fatls(char *args) {
+    if (!fat_vol.mounted) {
+        if (mount_dev("/dev/ata1", "/mnt/fat") < 0) { puts("fatls: no FAT32 volume mounted (attach FAT32 disk on ata1 or SATA)\n"); return; }
+    }
+    u32 clus = fat_vol.root_clus;
+    char *dir = tok(&args);
+    if (dir && *dir && !streq(dir, "/")) {
+        struct fat32_ent de;
+        if (fat32_find(&fat_vol, dir, &de) < 0 || !de.is_dir) { puts("fatls: directory not found\n"); return; }
+        clus = de.first_clus;
+    }
+    struct fat32_ent ents[64];
+    int n = fat32_list_dir(&fat_vol, clus, ents, 64);
+    if (n < 0) { puts("fatls: read error\n"); return; }
+    for (int i = 0; i < n; i++) {
+        if (ents[i].is_dir) puts("<DIR>    ");
+        else { putu(ents[i].size); puts(" B\t"); }
+        puts(ents[i].name); putc('\n');
+    }
+    if (n == 0) puts("(empty)\n");
+}
+static void cmd_fatget(char *args) {
+    char *src = tok(&args), *dst = tok(&args);
+    if (!src) { puts("usage: fatget FAT_PATH [LOCAL_PATH]\n"); return; }
+    if (!fat_vol.mounted && mount_dev("/dev/ata1", "/mnt/fat") < 0) { puts("fatget: no FAT32 volume\n"); return; }
+    u32 rd = 0;
+    u8 *buf = fat32_read_alloc(&fat_vol, src, &rd, kmalloc);
+    if (!buf) { puts("fatget: file not found or out of memory\n"); return; }
+    char lpath[96];
+    if (dst && *dst) web_scpy(lpath, sizeof lpath, dst);
+    else {
+        const char *bn = src; for (const char *q = src; *q; q++) if (*q == '/') bn = q + 1;
+        int m = 0; lpath[0] = 0; h_apnd(lpath, &m, sizeof lpath, "/downloads/"); h_apnd(lpath, &m, sizeof lpath, *bn ? bn : "file.bin");
+        if (fs_resolve("/downloads") < 0) fs_create("/downloads", 1);
+    }
+    int fi = fs_resolve(lpath); if (fi < 0) fi = fs_create(lpath, 0);
+    if (fi < 0 || fsn[fi].dir || fs_write(fi, (const char *)buf, (int)rd, 0) != (int)rd) { kfree(buf); puts("fatget: write failed\n"); return; }
+    kfree(buf); fs_sync();
+    puts("Copied "); putu(rd); puts(" B -> "); puts(lpath); putc('\n');
+}
+static void cmd_fatput(char *args) {
+    char *src = tok(&args), *dst = tok(&args);
+    if (!src) { puts("usage: fatput LOCAL_PATH [FAT_NAME]\n"); return; }
+    if (!fat_vol.mounted && mount_dev("/dev/ata1", "/mnt/fat") < 0) { puts("fatput: no FAT32 volume\n"); return; }
+    int fi = fs_resolve(src);
+    if (fi < 0 || fsn[fi].dir) { puts("fatput: local file not found\n"); return; }
+    const char *fname = (dst && *dst) ? dst : fsn[fi].name;
+    if (fat32_write_root(&fat_vol, fname, fsdata[fi], fsn[fi].size) < 0) { puts("fatput: FAT32 write error\n"); return; }
+    puts("Saved "); putu(fsn[fi].size); puts(" B -> /mnt/fat/"); puts(fname); putc('\n');
 }
 static void cmd_mount(char *args) {
     char *a = tok(&args), *b = tok(&args);
@@ -4472,15 +4629,15 @@ static void run(char *line) {
     else if (streq(cmd, "tree")) { puts("/\n"); tree_rec(0, 1); }
     else if (streq(cmd, "df")) {
         int nf, nd, nb; fs_usage(&nf, &nd, &nb);
-        puts(ata_present ? "ATA Disk: " : "RAMFS: "); putu(nf); puts(" files, "); putu(nd); puts(" dirs, "); putu(nb); puts(" bytes in files; ");
-        putu(FS_MAXN - 1 - nf - nd); puts(" free entries (max "); putu(FS_FSZ); puts(" B per file)\n");
+        puts(ata_present ? "ATA Disk (CravgFS v3): " : "RAMFS (dynamic): "); putu(nf); puts(" files, "); putu(nd); puts(" dirs, "); putu(nb); puts(" bytes; ");
+        putu(FS_MAXN - 1 - nf - nd); puts(" free slots (unlimited file size)\n");
     }
     else if (streq(cmd, "save") || streq(cmd, "sync")) {
         if (!ata_present) {
             puts("save: no persistent ATA disk detected (RAMFS only)\n");
         } else if (disk_save() == 0) {
-            u32 secs = 1u + DISK_FSN_SECS + (u32)(sizeof fsdata / 512);
-            puts("Files, theme, and layout saved to ATA hard disk ("); putu(secs); puts(" sectors).\n");
+            int nf = 0, nd = 0, nb = 0; fs_usage(&nf, &nd, &nb);
+            puts("Files, theme, and layout saved to ATA disk (CravgFS v3, "); putu((u32)nb); puts(" bytes).\n");
         } else {
             puts("save: error writing to ATA hard disk\n");
         }
@@ -4530,6 +4687,9 @@ static void run(char *line) {
     else if (streq(cmd, "audioinfo") || streq(cmd, "audio")) cmd_audioinfo();
     else if (streq(cmd, "play") || streq(cmd, "vid")) cmd_play(args);
     else if (streq(cmd, "lsblk")) cmd_lsblk();
+    else if (streq(cmd, "fatls")) cmd_fatls(args);
+    else if (streq(cmd, "fatget")) cmd_fatget(args);
+    else if (streq(cmd, "fatput")) cmd_fatput(args);
     else if (streq(cmd, "isols")) cmd_isols(args);
     else if (streq(cmd, "isocat")) cmd_isocat(args);
     else if (streq(cmd, "exec")) cmd_exec(args);
@@ -4711,6 +4871,9 @@ void kmain(void) {
     if (hi_media_base) audio_set_media_arena((u8 *)hi_media_base, hi_media_bytes);
     if (hi_native_base && hi_native_bytes) kheap_init((void *)hi_native_base, hi_native_bytes);
     else kheap_init(kheap_fallback, sizeof kheap_fallback);
+    fs_set_alloc(kmalloc, krealloc, kfree);
+    img_set_alloc(kmalloc, kfree);
+    http_gzip_fn = gzip_decompress;
     gfx_boot();                                    /* пиксельный режим, если его включил загрузчик (wmboot) */
     audio_init();
     if (!mouse_tried) { mouse_tried = 1; mouse_init(); }
@@ -4720,6 +4883,7 @@ void kmain(void) {
     if (!rng) rng = 1;
     dhcp_xid ^= rng;
     ata_init();
+    ahci_init();
     iso_init();
     if (!disk_load()) {
         fs_boot();
@@ -4762,8 +4926,9 @@ void kmain(void) {
         "<openbox_menu>\n"
         "  <menu id=\"root-menu\" label=\"Cravgos\">\n"
         "    <item label=\"Terminal\"><action name=\"Execute\"><command>cravgterm</command></action></item>\n"
-        "    <item label=\"Web\"><action name=\"Execute\"><command>cravgweb</command></action></item>\n"
-        "    <item label=\"Media Player\"><action name=\"Execute\"><command>cravgplay</command></action></item>\n"
+        "    <item label=\"LiteWeb Browser\"><action name=\"Execute\"><command>cravgnative /bin/liteweb.elf</command></action></item>\n"
+        "    <item label=\"Photo Viewer (CravgView)\"><action name=\"Execute\"><command>cravgnative /bin/cravgview.elf</command></action></item>\n"
+        "    <item label=\"Media Player (CravgMedia)\"><action name=\"Execute\"><command>cravgnative /bin/cravgmedia.elf</command></action></item>\n"
         "    <item label=\"Files\"><action name=\"Execute\"><command>cravgfm</command></action></item>\n"
         "    <item label=\"Editor\"><action name=\"Execute\"><command>cravgedit</command></action></item>\n"
         "    <item label=\"Paint\"><action name=\"Execute\"><command>cravgpaint</command></action></item>\n"
@@ -4783,18 +4948,19 @@ void kmain(void) {
         "<!-- Cravgos Wallpaper (mode: gradient | solid | pattern | image | tile) -->\n"
         "<cravgbg mode=\"gradient\" from=\"#0b1d3a\" to=\"#3a6ea5\" direction=\"vertical\"/>\n");
     need_save |= write_if_missing("/etc/cravgwm/cravgbar.xml",
-        "<!-- Cravgos Panel (position: bottom | top, launchers, desktops, taskbar, clock) -->\n"
+        "<!-- Cravgos Panel (position: bottom | top, launchers, desktops, taskbar, tray, clock) -->\n"
         "<cravgbar position=\"bottom\" height=\"28\" bg=\"#1e1e2e\" fg=\"#dddddd\" highlight=\"#2a5caa\">\n"
         "  <items>\n"
         "    <launcher label=\"Term\" command=\"cravgterm\"/>\n"
-        "    <launcher label=\"Web\" command=\"cravgweb\"/>\n"
-        "    <launcher label=\"Play\" command=\"cravgplay\"/>\n"
+        "    <launcher label=\"Web\" command=\"cravgnative /bin/liteweb.elf\"/>\n"
+        "    <launcher label=\"View\" command=\"cravgnative /bin/cravgview.elf\"/>\n"
+        "    <launcher label=\"Media\" command=\"cravgnative /bin/cravgmedia.elf\"/>\n"
         "    <launcher label=\"Files\" command=\"cravgfm\"/>\n"
-        "    <launcher label=\"Inst\" command=\"cravginst\"/>\n"
         "    <launcher label=\"Task\" command=\"cravgtask\"/>\n"
         "    <launcher label=\"Conf\" command=\"cravgconf\"/>\n"
         "    <desktops/>\n"
         "    <taskbar/>\n"
+        "    <tray/>\n"
         "    <clock format=\"%H:%M\"/>\n"
         "  </items>\n"
         "</cravgbar>\n");
@@ -4816,9 +4982,18 @@ void kmain(void) {
         "  <assoc ext=\"cfg\" command=\"cravgedit %f\"/>\n"
         "  <assoc ext=\"xml\" command=\"cravgedit %f\"/>\n"
         "  <assoc ext=\"lua\" command=\"cravgedit %f\"/>\n"
-        "  <assoc ext=\"bmp\" command=\"cravgpaint %f\"/>\n"
-        "  <assoc ext=\"wav\" command=\"cravgplay %f\"/>\n"
-        "  <assoc ext=\"cva\" command=\"cravgplay %f\"/>\n"
+        "  <assoc ext=\"bmp\" command=\"cravgnative /bin/cravgview.elf %f\"/>\n"
+        "  <assoc ext=\"png\" command=\"cravgnative /bin/cravgview.elf %f\"/>\n"
+        "  <assoc ext=\"jpg\" command=\"cravgnative /bin/cravgview.elf %f\"/>\n"
+        "  <assoc ext=\"jpeg\" command=\"cravgnative /bin/cravgview.elf %f\"/>\n"
+        "  <assoc ext=\"gif\" command=\"cravgnative /bin/cravgview.elf %f\"/>\n"
+        "  <assoc ext=\"webp\" command=\"cravgnative /bin/cravgview.elf %f\"/>\n"
+        "  <assoc ext=\"wav\" command=\"cravgnative /bin/cravgmedia.elf %f\"/>\n"
+        "  <assoc ext=\"mp3\" command=\"cravgnative /bin/cravgmedia.elf %f\"/>\n"
+        "  <assoc ext=\"ogg\" command=\"cravgnative /bin/cravgmedia.elf %f\"/>\n"
+        "  <assoc ext=\"mpg\" command=\"cravgnative /bin/cravgmedia.elf %f\"/>\n"
+        "  <assoc ext=\"mpeg\" command=\"cravgnative /bin/cravgmedia.elf %f\"/>\n"
+        "  <assoc ext=\"cva\" command=\"cravgnative /bin/cravgmedia.elf %f\"/>\n"
         "  <bookmark path=\"/home\"/>\n"
         "  <bookmark path=\"/downloads\"/>\n"
         "  <bookmark path=\"/mnt\"/>\n"

@@ -61,6 +61,18 @@ local function tick(dt)
       if ok then if chg then w.cdirty = true end else W.log((w.class or "app") .. " tick: " .. tostring(chg)) end
     end
   end
+  if type(native) == "table" and native.take_launch then
+    local lc = native.take_launch()
+    if lc then
+      local sp = lc:find(" ", 1, true)
+      local ap = sp and lc:sub(1, sp - 1) or lc
+      local ar = sp and lc:sub(sp + 1) or ""
+      if ap == "cravgview" then W.run("cravgnative /bin/cravgview.elf" .. (ar ~= "" and (" " .. ar) or ""))
+      elseif ap == "cravgmedia" then W.run("cravgnative /bin/cravgmedia.elf" .. (ar ~= "" and (" " .. ar) or ""))
+      elseif ap == "liteweb" then W.run("cravgnative /bin/liteweb.elf" .. (ar ~= "" and (" " .. ar) or ""))
+      else W.run(lc) end
+    end
+  end
   if W.comp then W.comp.tick(dt) end
   if #W.logs > 0 and os.ms() - W.logs[1][2] > 15000 then table.remove(W.logs, 1) W.damage(0, 0, sw, 90) end
 end

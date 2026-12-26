@@ -6,15 +6,67 @@
 #ifndef XBSS
 #define XBSS
 #endif
+#ifndef IMG_NO_STDLIB
+#include <stdlib.h>
+#endif
 
 #define IM_MAXW 78
 #define IM_MAXH (IMG_ROWS * 2)
-#define IM_GUI_MAXW 320
-#define IM_GUI_MAXH 192
-static u32 im_r[IM_GUI_MAXW * IM_GUI_MAXH] XBSS, im_g[IM_GUI_MAXW * IM_GUI_MAXH] XBSS, im_b[IM_GUI_MAXW * IM_GUI_MAXH] XBSS, im_a[IM_GUI_MAXW * IM_GUI_MAXH] XBSS;
-static u16 im_n[IM_GUI_MAXW * IM_GUI_MAXH] XBSS;
+#define IM_GUI_MAXW 640
+#define IM_GUI_MAXH 480
+#define IM_GUI_PIX (IM_GUI_MAXW * IM_GUI_MAXH)
+
+typedef void *(*im_alloc_fn)(unsigned long long);
+typedef void  (*im_free_fn)(void *);
+static im_alloc_fn im_alloc_cb;
+static im_free_fn  im_free_cb;
+
+static void img_set_alloc(im_alloc_fn al, im_free_fn fr) {
+    im_alloc_cb = al; im_free_cb = fr;
+}
+static void *im_xmalloc(unsigned long long n) {
+    if (im_alloc_cb) return im_alloc_cb(n);
+#ifndef IMG_NO_STDLIB
+    return malloc((size_t)n);
+#else
+    (void)n; return 0;
+#endif
+}
+static void im_xfree(void *p) {
+    if (!p) return;
+    if (im_free_cb) { im_free_cb(p); return; }
+#ifndef IMG_NO_STDLIB
+    free(p);
+#endif
+}
+
+/* Динамические буферы пикселей: 0 байт в .bigbss при старте ОС, выделяется ровно ow*oh*18 байт */
+static u8  *im_pool;
+static int  im_pool_pix;
+static u32 *im_r, *im_g, *im_b, *im_a;
+static u16 *im_n;
 static int im_w, im_h, im_ow, im_oh;
 static int im_capw = IM_MAXW, im_caph = IM_MAXH, im_alpha_mode;
+
+static int im_ensure_bufs(int need_pix) {
+    if (need_pix < 1) need_pix = 1;
+    if (im_pool && im_pool_pix >= need_pix) return 0;
+    if (im_pool) { im_xfree(im_pool); im_pool = 0; im_pool_pix = 0; }
+    unsigned long long sz = (unsigned long long)need_pix * (4u * sizeof(u32) + sizeof(u16));
+    im_pool = (u8 *)im_xmalloc(sz);
+    if (!im_pool) { im_r = im_g = im_b = im_a = 0; im_n = 0; return -3; }
+    im_pool_pix = need_pix;
+    im_r = (u32 *)im_pool;
+    im_g = im_r + need_pix;
+    im_b = im_g + need_pix;
+    im_a = im_b + need_pix;
+    im_n = (u16 *)(im_a + need_pix);
+    return 0;
+}
+static void img_release_scratch(void) {
+    if (im_pool) { im_xfree(im_pool); im_pool = 0; im_pool_pix = 0; }
+    im_r = im_g = im_b = im_a = 0; im_n = 0;
+}
 
 static int im_setup(int w, int h) {
     if (w < 1 || h < 1 || w > 16384 || h > 16384) return -2;
@@ -25,6 +77,10 @@ static int im_setup(int w, int h) {
     if (oh > mh) { oh = mh; ow = (int)((u32)w * oh / h); }
     if (ow < 1) ow = 1;
     if (oh < 1) oh = 1;
+    while (im_ensure_bufs(ow * oh) < 0) {
+        if (ow <= 64 && oh <= 64) return -3;
+        ow = (ow + 1) / 2; oh = (oh + 1) / 2;
+    }
     im_ow = ow; im_oh = oh;
     for (int i = 0; i < ow * oh; i++) { im_r[i] = im_g[i] = im_b[i] = im_a[i] = 0; im_n[i] = 0; }
     return 0;
@@ -43,9 +99,13 @@ static const u8 *ii_d; static int ii_len, ii_pos, ii_cend;   /* поток IDAT:
 static u32 ii_bb; static int ii_bc, ii_err;
 static u8 ii_win[32768] XBSS; static u32 ii_wp;
 static void (*ii_sink)(u8);
-static int ii_stop;
+static int ii_stop, ii_raw_mode;
 
 static int ii_getbyte(void) {
+    if (ii_raw_mode) {
+        if (ii_pos >= ii_cend) return -1;
+        return ii_d[ii_pos++];
+    }
     while (ii_pos >= ii_cend) {
         int p = ii_cend + 4;                               /* CRC */
         if (ii_cend < 0 || p + 8 > ii_len) return -1;
@@ -152,9 +212,10 @@ static int ii_dynamic(void) {
     return ii_codes();
 }
 /* d - начало потока IDAT внутри данных PNG (после заголовка чанка), cend - конец первого чанка */
-static int ii_run(const u8 *d, int len, int pos, int cend, void (*sink)(u8)) {
+static int ii_run_ex(const u8 *d, int len, int pos, int cend, void (*sink)(u8), int raw_deflate) {
     ii_d = d; ii_len = len; ii_pos = pos; ii_cend = cend; ii_bb = 0; ii_bc = 0; ii_err = 0; ii_wp = 0; ii_stop = 0; ii_sink = sink;
-    ii_getbyte(); ii_getbyte();                               /* заголовок zlib */
+    ii_raw_mode = raw_deflate;
+    if (!raw_deflate) { ii_getbyte(); ii_getbyte(); }          /* заголовок zlib */
     for (;;) {
         int last = ii_bits(1), type = ii_bits(2), r;
         if (ii_err) return ii_stop ? 0 : -1;
@@ -173,6 +234,41 @@ static int ii_run(const u8 *d, int len, int pos, int cend, void (*sink)(u8)) {
         if (r < 0) return -1;
         if (last) return 0;
     }
+}
+static int ii_run(const u8 *d, int len, int pos, int cend, void (*sink)(u8)) {
+    return ii_run_ex(d, len, pos, cend, sink, 0);
+}
+
+/* ================= RFC 1952 gzip распаковка (для HTTP Content-Encoding: gzip) ================= */
+static u8 *gz_out; static int gz_cap, gz_len;
+static void gz_sink(u8 b) {
+    if (gz_len < gz_cap) gz_out[gz_len++] = b;
+    else ii_stop = 1;
+}
+static int gzip_decompress(const u8 *src, int src_len, u8 *dst, int dst_cap) {
+    if (!src || !dst || src_len < 18 || dst_cap <= 0) return -1;
+    if (src[0] != 0x1F || src[1] != 0x8B || src[2] != 8) return -1;
+    u8 flg = src[3];
+    int p = 10;
+    if (flg & 0x04) { /* FEXTRA */
+        if (p + 2 > src_len) return -1;
+        int xl = src[p] | (src[p + 1] << 8);
+        p += 2 + xl;
+    }
+    if (flg & 0x08) { /* FNAME */
+        while (p < src_len && src[p]) p++;
+        p++;
+    }
+    if (flg & 0x10) { /* FCOMMENT */
+        while (p < src_len && src[p]) p++;
+        p++;
+    }
+    if (flg & 0x02) p += 2; /* FHCRC */
+    if (p >= src_len - 8) return -1;
+    gz_out = dst; gz_cap = dst_cap; gz_len = 0;
+    int r = ii_run_ex(src, src_len - 8, p, src_len - 8, gz_sink, 1);
+    if (r < 0 && gz_len == 0) return -1;
+    return gz_len;
 }
 
 /* ================= PNG ================= */
@@ -297,9 +393,22 @@ static const u8 *ij_p, *ij_end;
 static u32 ij_cur; static int ij_cnt, ij_mark, ij_eof;
 static int ij_w, ij_h, ij_nc, ij_prog, ij_dri, ij_hmax, ij_vmax, ij_mx, ij_my, ij_sofd;
 static struct { int id, h, v, tq, td, ta, pred, stride, cbw, cbh; } ij_c[3];
-static short ij_dcs[3][131072] XBSS;
+static short *ij_dcs[3]; /* 768 KiB выделяется лениво только при progressive/DC JPEG */
 static u8 ij_pl[3][16 * 16] XBSS;
 static int ij_eobrun;
+
+static int ij_dcs_alloc(void) {
+    if (ij_dcs[0]) return 0;
+    short *p = (short *)im_xmalloc(3ULL * 131072ULL * sizeof(short));
+    if (!p) return -3;
+    ij_dcs[0] = p;
+    ij_dcs[1] = p + 131072;
+    ij_dcs[2] = p + 262144;
+    return 0;
+}
+static void ij_dcs_free(void) {
+    if (ij_dcs[0]) { im_xfree(ij_dcs[0]); ij_dcs[0] = ij_dcs[1] = ij_dcs[2] = 0; }
+}
 
 static int ij_bit(void) {
     if (!ij_cnt) {
@@ -454,7 +563,7 @@ static void ij_render_dc(int st) {
                     ij_color(x0 + px + (st > 1 ? st / 2 : 0), y0 + py + (st > 1 ? st / 2 : 0), Y, cb, cr);
         }
 }
-static int jpeg_decode(const u8 *d, int len) {
+static int jpeg_decode_inner(const u8 *d, int len) {
     int pos = 2, got = 0, dcmode = 0, dcdone = 0, st = 1, sof = 0;
     ij_dri = 0; ij_end = d + len; ij_prog = 0;
     for (int i = 0; i < 3; i++) { ij_c[i].td = ij_c[i].ta = ij_c[i].tq = 0; }
@@ -510,7 +619,10 @@ static int jpeg_decode(const u8 *d, int len) {
             sof = 1;
             st = (ij_w >= im_ow * 8 && ij_h >= im_oh * 8) ? 8 : 1;
             dcmode = ij_prog || st == 8;
-            for (int i = 0; i < 3; i++) for (long k = 0; k < 131072 && dcmode; k += 4096) { long e = k + 4096 > 131072 ? 131072 : k + 4096; for (long j = k; j < e; j++) ij_dcs[i][j] = 0; }
+            if (dcmode) {
+                if (ij_dcs_alloc() < 0) return -3;
+                for (int i = 0; i < 3; i++) for (long k = 0; k < 131072; k += 4096) { long e = k + 4096 > 131072 ? 131072 : k + 4096; for (long j = k; j < e; j++) ij_dcs[i][j] = 0; }
+            }
         } else if ((m >= 0xC3 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)) {
             return -1;                                                      /* арифметическое / lossless */
         } else if (m == 0xDD) { if (sl >= 2) ij_dri = (s[0] << 8) | s[1]; }
@@ -548,6 +660,11 @@ static int jpeg_decode(const u8 *d, int len) {
     }
     if (ij_prog && got) { ij_render_dc(st); return 0; }
     return got ? 0 : -2;
+}
+static int jpeg_decode(const u8 *d, int len) {
+    int r = jpeg_decode_inner(d, len);
+    ij_dcs_free();
+    return r;
 }
 
 /* ================= GIF (первый кадр) ================= */

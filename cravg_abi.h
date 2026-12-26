@@ -133,6 +133,13 @@ struct cravg_api {
                             char *ctype_out, int ctype_cap, char *furl_out, int furl_cap,
                             char *phase_out, int phase_cap, cravg_u32 *rx_bytes);
     void (*http_async_cancel)(void);
+
+    /* v0.13.0: безлимитное чтение/листинг RAMFS, RU/EN раскладка, запуск WM-приложений, статус аудио */
+    cravg_u8 *(*fs_read_alloc)(const char *path, cravg_u32 *size_out);
+    int  (*fs_list_dir)(const char *dir, char *out_buf, int max_bytes);
+    int  (*kbd_layout)(int mode); /* -1=get (0=EN, 1=RU), 0=EN, 1=RU, 2=toggle */
+    int  (*wm_launch)(const char *cmd);
+    void (*audio_status)(int *playing, cravg_u32 *pos_ms, cravg_u32 *dur_ms, int *vol);
 };
 
 typedef int (*cravg_entry_fn)(const struct cravg_api *api, int mode, const char *args, struct cravg_app_desc *out_desc);

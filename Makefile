@@ -15,7 +15,7 @@ else
     RM ?= rm -rf
 endif
 
-NATIVE_APPS = iso_root/bin/hello.elf iso_root/bin/demo.elf iso_root/bin/liteweb.elf
+NATIVE_APPS = iso_root/bin/hello.elf iso_root/bin/demo.elf iso_root/bin/liteweb.elf iso_root/bin/cravgview.elf iso_root/bin/cravgmedia.elf
 
 all: bootx64.efi $(NATIVE_APPS) cravgos.iso cravgos.bin
 
@@ -46,11 +46,26 @@ iso_root/bin/demo.elf: apps/cravgdemo.cpp sdk/cravg_rt.o sdk/cravg_sdk.h cravg_a
 	ld $(APP_LDFLAGS) -o apps/cravgdemo.raw sdk/cravg_rt.o apps/cravgdemo.o
 	$(PYTHON) tools/mkelf.py apps/cravgdemo.raw $@
 
-iso_root/bin/liteweb.elf: apps/liteweb.cpp apps/fontpack.h sdk/cravg_rt.o sdk/cravg_stl_rt.o build/litehtml/liblitehtml.a tools/mkelf.py
+iso_root/bin/liteweb.elf: apps/liteweb.cpp apps/fontpack.h apps/webp_dec.h sdk/cravg_rt.o sdk/cravg_stl_rt.o build/litehtml/liblitehtml.a tools/mkelf.py
 	$(PYTHON) -c "import os; os.makedirs('iso_root/bin', exist_ok=True)"
 	g++ $(CXXFLAGS_APP) -Ithird_party/litehtml/include -Ithird_party/litehtml/include/litehtml -c $< -o apps/liteweb.o
 	ld $(APP_LDFLAGS) -o apps/liteweb.raw sdk/cravg_rt.o sdk/cravg_stl_rt.o apps/liteweb.o build/litehtml/liblitehtml.a
 	$(PYTHON) tools/mkelf.py apps/liteweb.raw $@
+
+iso_root/bin/cravgview.elf: apps/cravgview.cpp apps/webp_dec.h sdk/cravg_rt.o sdk/cravg_sdk.h cravg_abi.h tools/mkelf.py
+	$(PYTHON) -c "import os; os.makedirs('iso_root/bin', exist_ok=True)"
+	g++ $(CXXFLAGS_APP) -c $< -o apps/cravgview.o
+	ld $(APP_LDFLAGS) -o apps/cravgview.raw sdk/cravg_rt.o apps/cravgview.o
+	$(PYTHON) tools/mkelf.py apps/cravgview.raw $@
+
+apps/media_codecs.o: apps/media_codecs.c apps/media_codecs.h third_party/media/minimp3.h third_party/media/pl_mpeg.h third_party/media/stb_vorbis.c
+	gcc -I. -Isdk -m64 -fno-builtin -fno-stack-protector -mno-red-zone -mno-stack-arg-probe -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-tree-loop-distribute-patterns -Os -DCRAVGOS_APP=1 -D_CRTIMP= -DNDEBUG -w -c $< -o $@
+
+iso_root/bin/cravgmedia.elf: apps/cravgmedia.cpp apps/media_codecs.o apps/media_codecs.h sdk/cravg_rt.o sdk/cravg_stl_rt.o sdk/cravg_sdk.h cravg_abi.h tools/mkelf.py
+	$(PYTHON) -c "import os; os.makedirs('iso_root/bin', exist_ok=True)"
+	g++ $(CXXFLAGS_APP) -c $< -o apps/cravgmedia.o
+	ld $(APP_LDFLAGS) -o apps/cravgmedia.raw sdk/cravg_rt.o sdk/cravg_stl_rt.o apps/media_codecs.o apps/cravgmedia.o
+	$(PYTHON) tools/mkelf.py apps/cravgmedia.raw $@
 
 boot_iso.o: boot_iso.s cyrfont.inc
 	as $< -o $@

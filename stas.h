@@ -422,7 +422,7 @@ static int stas_okname(const char *s) {            /* a-z 0-9 - _ , до 15 си
         char c = s[n];
         if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return 0;
     }
-    return n > 0 && n < FS_NAME;
+    return n > 0 && n < 16;
 }
 static int stas_nosync, stas_dirty, stas_install_depth;
 static void stas_mkdir(void) { if (fs_resolve(STAS_DIR) < 0) fs_create(STAS_DIR, 1); }
@@ -454,7 +454,7 @@ static void stas_puti(int v) {
 static void stas_repo_get(char *out, int max) {
     int i = stas_node(".repo"), n = 0;
     if (i >= 0)
-        for (int k = 0; k < fsn[i].size && n < max - 1; k++) {
+        for (u32 k = 0; k < fsn[i].size && n < max - 1; k++) {
             char c = (char)fsdata[i][k];
             if (c == '\n' || c == '\r') break;
             out[n++] = c;

@@ -27,7 +27,7 @@ enum { G_INIT = C_EXT, G_CLOSE, G_SIZE, G_SIZEOF, G_MEM, G_SURF, G_FREE, G_TARGE
        W_DL_INFO, W_DL_SAVE, W_DL_INSTALL, W_DL_SAVE_IMG, W_DL_PLAY,
        A_INFO, A_TONE, A_PLAY, A_DEMO, A_STOP, A_PAUSE, A_VOL, A_SEEK, A_STEP, A_CVA_INFO, A_CVA_FRAME,
        S_DISKS, S_MOUNTS, S_MKFS, S_MOUNT, S_UMOUNT, S_INST_PKG, S_SET_CONF, S_REBOOT,
-       N_LIST, N_OPEN, N_DRAW, N_TICK, N_KEY, N_MOUSE, N_RESIZE, N_CLOSE, O_HEAP };
+       N_LIST, N_OPEN, N_DRAW, N_TICK, N_KEY, N_MOUSE, N_RESIZE, N_CLOSE, N_TAKE_LAUNCH, O_HEAP, O_KBD, O_NET };
 
 /* среда: ядро (или тест) определяет эти функции до подключения файла */
 #ifndef PERF_SERIAL_PUTS
@@ -764,6 +764,13 @@ static int lua_ext(int id, struct lval *a, int n) {
         elf_unload((int)mid);
         return 0;
     }
+    if (id == N_TAKE_LAUNCH) {
+#ifdef NATIVE_TAKE_LAUNCH
+        char cb[256]; cb[0] = 0;
+        if (NATIVE_TAKE_LAUNCH(cb, (int)sizeof cb) && cb[0]) return ret1(lcstr_v(cb));
+#endif
+        return ret1(LNIL);
+    }
     if (id == O_HEAP) {
         u64 u = 0, fr = 0, tot = 0; u32 blk = 0;
         kheap_stats(&u, &fr, &tot, &blk);
@@ -776,6 +783,38 @@ static int lua_ext(int id, struct lval *a, int n) {
         return ret1(ltab_v(t));
     }
 #endif
+    if (id == O_KBD) {
+#ifdef OS_KBD_LAYOUT
+        int m = -1;
+        if (n > 0 && a[0].t == LT_STR) {
+            const char *s = a[0].u.s->s;
+            if (s[0] == 'r' || s[0] == 'R') m = 1;
+            else if (s[0] == 'e' || s[0] == 'E') m = 0;
+            else if (s[0] == 't' || s[0] == 'T') m = 2;
+        } else if (n > 0 && a[0].t == LT_INT) {
+            m = (int)a[0].u.i;
+        }
+        int ru = OS_KBD_LAYOUT(m);
+        return ret1(lcstr_v(ru ? "ru" : "en"));
+#else
+        return ret1(lcstr_v("en"));
+#endif
+    }
+    if (id == O_NET) {
+        struct ltab *t = lnewtab();
+#ifdef OS_NET_STATUS
+        char ip[24]; ip[0] = 0;
+        int st = OS_NET_STATUS(ip, (int)sizeof ip);
+        lsetfield(t, "ok", lbool_v(st > 0));
+        lsetfield(t, "up", lbool_v(st >= 2));
+        lsetfield(t, "ip", lcstr_v(ip));
+#else
+        lsetfield(t, "ok", lbool_v(0));
+        lsetfield(t, "up", lbool_v(0));
+        lsetfield(t, "ip", lcstr_v(""));
+#endif
+        return ret1(ltab_v(t));
+    }
     if (id == G_INIT) {
         if (!gx_ok) { L.rv[0] = LNIL; L.rv[1] = lcstr_v("no pixel mode (boot with wmboot)"); return 2; }
         GX_MOUSE_INIT();
@@ -912,6 +951,7 @@ static void lua_ext_init(void) {
         {"gfx","mods",G_MODS},{"gfx","shot",G_SHOT},{"gfx","suspend",G_SUSPEND},{"os","exec",O_EXEC},
         {"os","perf",O_PERF},{"os","perf_frame",O_PERF_FRAME},{"os","perf_events",O_PERF_EV},
         {"os","perf_mark",O_PERF_MARK},{"os","perf_dump",O_PERF_DUMP},{"os","perf_clear",O_PERF_CLR},{"os","perf_reset",O_PERF_CLR},
+        {"os","kbd_layout",O_KBD},{"os","net_info",O_NET},
 #ifdef LUA_WEB
         {"web","open",W_OPEN},{"web","line",W_LINE},{"web","link",W_LINK},
         {"web","start",W_START},{"web","step",W_STEP},{"web","stop",W_STOP},{"web","images",W_IMAGES},
@@ -932,6 +972,7 @@ static void lua_ext_init(void) {
 #ifdef LUA_NATIVE
         {"native","list",N_LIST},{"native","open",N_OPEN},{"native","draw",N_DRAW},{"native","tick",N_TICK},
         {"native","key",N_KEY},{"native","mouse",N_MOUSE},{"native","resize",N_RESIZE},{"native","close",N_CLOSE},
+        {"native","take_launch",N_TAKE_LAUNCH},
         {"os","heap",O_HEAP},
 #endif
     };

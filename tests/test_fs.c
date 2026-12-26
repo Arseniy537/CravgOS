@@ -23,8 +23,12 @@ int main(void) {
     CHECK(fs_write(f, " world", 6, 1) == 6);
     CHECK(fsn[f].size == 11 && memcmp(fsdata[f], "hello world", 11) == 0);
     CHECK(fs_write(f, "x", 1, 0) == 1 && fsn[f].size == 1);   /* перезапись */
-    char big[FS_FSZ + 1000]; memset(big, 'z', sizeof big);
-    CHECK(fs_write(f, big, FS_FSZ + 1000, 0) == FS_FSZ);                 /* лимит */
+    /* безлимитный файл (100 KiB > старого лимита 8192 B) */
+    { static char big[102400]; memset(big, 'z', sizeof big);
+      CHECK(fs_write(f, big, (int)sizeof big, 0) == (int)sizeof big);
+      CHECK(fsn[f].size == (u32)sizeof big && fsdata[f][0] == 'z' && fsdata[f][sizeof big - 1] == 'z');
+      CHECK(fs_write(f, "END", 3, 1) == 3 && fsn[f].size == (u32)sizeof big + 3);
+      CHECK(memcmp(fsdata[f] + sizeof big, "END", 3) == 0); }
     fs_path(f, b); CHECK(strcmp(b, "/home/note.txt") == 0);
     fs_path(0, b); CHECK(strcmp(b, "/") == 0);
     /* cp / mv */
@@ -48,7 +52,7 @@ int main(void) {
     fs_cwd = 0;
     CHECK(fs_remove(f) == 0 && fs_resolve("/docs/h/note.txt") == -1);
     CHECK(fs_remove(0) == FS_EBUSY);
-    CHECK(fs_create("/this_name_is_way_too_long", 0) == FS_EBAD);
+    CHECK(fs_create("/this_name_is_way_too_long_for_cravgos_filesystem_48_chars", 0) == FS_EBAD);
     CHECK(fs_create("/a/", 0) == FS_EBAD);
     /* заполнение */
     int n = 0; char nm[16];

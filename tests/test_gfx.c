@@ -131,7 +131,7 @@ int main(void) {
     fs_init(); env_init(); test_ser_n = 0; test_ser[0] = 0;
     run_g("os.perf_clear() os.perf_frame(42, 3, 12, 25, 2) os.perf_mark('web:dns', 50, 'slow.test') "
           "local p = os.perf() local ev = os.perf_events() local d = os.perf_dump(true) "
-          "print(p.lua_max > 0, p.gfx_maxs == 192, p.fs_max_files == 128, p.peak_frame_ms >= 42, #ev >= 2, ev[1].tag, ev[2].tag, #d > 20, fs.exists('/home/perf.log')) "
+          "print(p.lua_max > 0, p.gfx_maxs == 192, p.fs_max_files == 256, p.peak_frame_ms >= 42, #ev >= 2, ev[1].tag, ev[2].tag, #d > 20, fs.exists('/home/perf.log')) "
           "os.perf_clear() print(#os.perf_events())");
     CHECK(strstr(out, "true\ttrue\ttrue\ttrue\ttrue\twm:frame\tweb:dns\ttrue\ttrue\n0\n"));
     CHECK(strstr(test_ser, "SPIKE ") && strstr(test_ser, "tag=web:dns") && strstr(test_ser, "PERF "));

@@ -1,5 +1,5 @@
 --stas-bundle
-@@ cravgwm 4375
+@@ cravgwm 4984
 --lua
 --needs cravgbar cravgbg cravgrun cravgterm cravgfm cravgedit cravgpaint cravgweb cravgconf cwm-doc cravgtask cravgplay cravginst cravgnative
 --members cwm-act cwm-comp cwm-conf cwm-deco cwm-input cwm-menu cwm-paint cwm-ui cwm-util cwm-win cwm-wops cwm-xml cwm-xmlf
@@ -62,6 +62,18 @@ local function tick(dt)
       local ok, chg = pcall(w.c.tick, w.c, dt)
       mark("app:" .. (w.class or "tick"), os.ms() - t0, "tick")
       if ok then if chg then w.cdirty = true end else W.log((w.class or "app") .. " tick: " .. tostring(chg)) end
+    end
+  end
+  if type(native) == "table" and native.take_launch then
+    local lc = native.take_launch()
+    if lc then
+      local sp = lc:find(" ", 1, true)
+      local ap = sp and lc:sub(1, sp - 1) or lc
+      local ar = sp and lc:sub(sp + 1) or ""
+      if ap == "cravgview" then W.run("cravgnative /bin/cravgview.elf" .. (ar ~= "" and (" " .. ar) or ""))
+      elseif ap == "cravgmedia" then W.run("cravgnative /bin/cravgmedia.elf" .. (ar ~= "" and (" " .. ar) or ""))
+      elseif ap == "liteweb" then W.run("cravgnative /bin/liteweb.elf" .. (ar ~= "" and (" " .. ar) or ""))
+      else W.run(lc) end
     end
   end
   if W.comp then W.comp.tick(dt) end

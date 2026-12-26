@@ -238,6 +238,54 @@ double pow(double b, double e) {
     return exp_approx(e * ln_approx(b));
 }
 
+double log(double x) { return ln_approx(x); }
+float  logf(float x) { return (float)ln_approx((double)x); }
+double exp(double x) { return exp_approx(x); }
+float  expf(float x) { return (float)exp_approx((double)x); }
+float  sinf(float x) { return (float)sin((double)x); }
+float  cosf(float x) { return (float)cos((double)x); }
+float  powf(float b, float e) { return (float)pow((double)b, (double)e); }
+double ldexp(double x, int e) {
+    while (e > 0) { x *= 2.0; e--; }
+    while (e < 0) { x *= 0.5; e++; }
+    return x;
+}
+float ldexpf(float x, int e) { return (float)ldexp((double)x, e); }
+double frexp(double x, int *exp_out) {
+    int e = 0;
+    if (x != 0.0) {
+        int neg = x < 0.0; if (neg) x = -x;
+        while (x >= 1.0) { x *= 0.5; e++; }
+        while (x < 0.5)  { x *= 2.0; e--; }
+        if (neg) x = -x;
+    }
+    if (exp_out) *exp_out = e;
+    return x;
+}
+int abs(int x) { return x < 0 ? -x : x; }
+long labs(long x) { return x < 0 ? -x : x; }
+void _assert(const char *, const char *, unsigned) { abort(); }
+void __assert_fail(const char *, const char *, unsigned, const char *) { abort(); }
+
+static void qsort_swap(unsigned char *a, unsigned char *b, size_t sz) {
+    while (sz--) { unsigned char t = *a; *a++ = *b; *b++ = t; }
+}
+void qsort(void *base, size_t nmemb, size_t size, int (*cmp)(const void *, const void *)) {
+    unsigned char *arr = (unsigned char *)base;
+    if (!arr || nmemb < 2 || size == 0 || !cmp) return;
+    /* Shell sort — O(n log^2 n), нулевая рекурсия (безопасно для стека) */
+    for (size_t gap = nmemb / 2; gap > 0; gap /= 2) {
+        for (size_t i = gap; i < nmemb; i++) {
+            for (size_t j = i; j >= gap; j -= gap) {
+                unsigned char *p1 = arr + (j - gap) * size;
+                unsigned char *p2 = arr + j * size;
+                if (cmp(p1, p2) > 0) qsort_swap(p1, p2, size);
+                else break;
+            }
+        }
+    }
+}
+
 } // extern "C"
 
 void *operator new(size_t sz, const std::nothrow_t &) noexcept { return malloc(sz ? sz : 1); }

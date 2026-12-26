@@ -1,4 +1,4 @@
-# Архитектура Cravgos 0.12.0 (`x86_64`)
+# Архитектура Cravgos 0.13.0 (`x86_64`)
 
 ## 1. Загрузка и карта памяти
 
@@ -10,9 +10,9 @@
 | Диапазон | Назначение | Примечание |
 |---|---|---|
 | `0x00007C00 .. < 0x90000` | Код, `.rodata`, `.data`, `.bss` ядра | Контролируется в `Makefile` |
-| `0x00100000 .. < 0x900000` | `.bigbss` (`XBSS`) | FS RAMFS, TCP/HTTP/HTML, аудио DMA BDL/PCM, декодеры изображений, fallback `kheap` |
+| `0x00100000 .. < 0x900000` | `.bigbss` (`XBSS`) | Компактные буферы (~3.05 MiB): TCP/HTTP/HTML, аудио DMA BDL/PCM, минимальный fallback `kheap`/`lua` (итоговый след ОС ~3.5 MiB) |
 | `0x00900000 .. 0x980000` | Стек ядра (`%rsp`) | 512 КБ вниз |
-| `0x01000000+` (`16 MiB+`) | Динамические верхние арены (`ram_arenas_calc`) | `lua_heap` (8–16 МБ) × 3, медиабуфер (`1–2 МБ`), нативная куча `kheap` и ELF64-модули (`8–48 МБ`), арена поверхностей `gfx` (`11–96 МБ`) |
+| `0x01000000+` (`16 MiB+`) | Динамические верхние арены (`ram_arenas_calc`) | `lua_heap` (8–16 МБ) × 3, медиабуфер (`1–4 МБ`), нативная куча `kheap` для RAMFS и ELF64-модулей (`8–128 МБ`), арена поверхностей `gfx` (`11–96 МБ`) |
 
 ---
 
@@ -26,8 +26,8 @@
 | [cravg_abi.h](cravg_abi.h), [elf.h](elf.h) | ABI v1 (`struct cravg_api`, `struct cravg_app_desc`) и загрузчик релоцируемых ELF64 (`ET_DYN` / `ET_EXEC`) |
 | [sdk/](sdk/), [apps/](apps/), [third_party/litehtml/](third_party/litehtml/) | Минимальный C/C++17 STL runtime (`new`/`delete`, RB-tree/list, SSE2 math), шрифтовой пакет `fonts.cfp` и нативные ELF64-приложения (`/bin/liteweb.elf` на `litehtml 0.10`, `/bin/demo.elf`, `/bin/hello.elf`) |
 | [kernel.c](kernel.c) | Точка входа `kmain()`, прерывания/IDT, клавиатура/мышь, PCI, шелл, команды, классический `gui` и клей между подсистемами |
-| [fs.h](fs.h) | Иерархическая RAMFS (`128` узлов x `8192` байт) |
-| [storage.h](storage.h) | ATA PIO драйвер, суперблок `CravgFS v2`, `/etc/fstab`, таблица монтирования `/mnt`, `lsblk`/`mount`/`umount`/`mkfs`, пошаговый TUI-инсталлятор (Void/Arch стиль) |
+| [fs.h](fs.h) | Динамическая иерархическая RAMFS в `kheap` (`256` узлов, имена до 47 символов, **безлимитный размер файлов**) |
+| [storage.h](storage.h), [fat32.h](fat32.h) | ATA PIO (Master/Slave), PCI SATA **AHCI DMA**, `CravgFS v3` (с миграцией v2), чтение/запись **FAT32** (`/mnt/fat`, `fatls`/`fatget`/`fatput`), `/etc/fstab` и инсталлятор |
 | [audio.h](audio.h) | Драйверы звука (Intel AC'97 PCI DMA, Sound Blaster 16 ISA, PC Speaker PIT), программный PCM-микшер 48 кГц, декодер WAV, проигрыватель видео/аудио `.cva` и генератор демо-клипов |
 | [net.h](net.h), [crypto.h](crypto.h), [tls.h](tls.h) | Ethernet e1000, ARP, IPv4, UDP/DHCP/DNS, TCP, SHA-256/HMAC/AES-GCM/X25519, TLS 1.2 |
 | [http.h](http.h), [html.h](html.h), [image.h](image.h) | HTTP/1.0 + HTTPS + редиректы + бинарные загрузки, HTML-рендерер, потоковые декодеры PNG/JPEG/GIF + экспорт BMP |

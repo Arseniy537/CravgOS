@@ -1,6 +1,6 @@
 --lua
 --needs cravgwm
--- cravgfm - file manager: browse, edit, create, wallpaper. Config: /etc/cravgwm/cravgfm.xml
+-- cravgfm
 local M = {}
 function M.new(W, args)
  local U, UI, F, G, mn, mx = W.u, W.ui, fs, gfx, math.min, math.max
@@ -12,11 +12,14 @@ function M.new(W, args)
   local r = UI.config("cravgfm") or {a = {}, list = function() return {} end} a = r.a
   if init and not c.win then c.w, c.h = U.num(a.width, 580), U.num(a.height, 400) end
   c.bg, c.fg, c.sel, c.dir, c.pw = U.color(a.bg, 0x1e1e2e), U.color(a.fg, 0xdddddd), U.color(a.selbg, 0x2a5caa), U.color(a.dircolor, 0x66aaff), U.num(a.preview, 200)
-  assoc = {bmp = "cravgpaint %f", wav = "cravgplay %f", cva = "cravgplay %f"}
-  for _, e in ipairs(U.split("txt,md,log,cfg,ini,xml,lua,sh,csv,json", ",")) do assoc[e] = "cravgedit %f" end
-  for _, e in ipairs(r:list("assoc")) do assoc[(e.a.ext or ""):lower()] = e.a.command end
+  assoc = {}
+  local function mka(s, x) for _, e in ipairs(U.split(s, ",")) do assoc[e] = x end end
+  mka("bmp,png,jpg,jpeg,gif,webp", "cravgnative /bin/cravgview.elf %f")
+  mka("wav,mp3,ogg,mpg,mpeg,cva", "cravgnative /bin/cravgmedia.elf %f")
+  mka("txt,md,log,cfg,ini,xml,lua,sh,csv,json", "cravgedit %f")
+  for _,e in ipairs(r:list("assoc")) do assoc[(e.a.ext or ""):lower()]=e.a.command end
   books = r:list("bookmark")
-  if #books == 0 then for _, p in ipairs({"/home", "/lua", "/etc/cravgwm", "/docs"}) do books[#books + 1] = {a = {path = p}} end end
+  if #books==0 then for _,p in ipairs({"/home","/downloads","/etc/cravgwm","/mnt"}) do books[#books+1]={a={path=p}} end end
   if init then local p = norm(args ~= "" and args or (a.start or "/")) c.path = F.isdir(p) and p or "/" end
  end
  rcfg(true)
@@ -45,10 +48,10 @@ function M.new(W, args)
   if cmd then local m = cmd:find("%f", 1, true) W.run(m and (cmd:sub(1, m - 1) .. p .. cmd:sub(m + 2)) or (cmd .. " " .. p))
   elseif is_txt(p) then W.run("cravgedit " .. p) else c.msg = "no assoc ." .. ext end
  end
- local function wall() local it = c.ls[c.i] if not it or it.dir or it.n:sub(-4):lower() ~= ".bmp" then c.msg = "select .bmp" return end W.run("cravgbg " .. join(c.path, it.n)) c.msg = "wall: " .. it.n end
+ local function wall() local it = c.ls[c.i] if not it or it.dir or it.n:sub(-4):lower() ~= ".bmp" then c.msg = "pick .bmp" return end W.run("cravgbg " .. join(c.path, it.n)) c.msg = "wall:" .. it.n end
  local function del() local it = c.ls[c.i] if not it or it.n == ".." then return end local ok, e = F.remove(join(c.path, it.n)) c.msg = ok and ("del " .. it.n) or tostring(e or "fail") c:load() end
  local function ask(k, lb, d) c.pr = {kind = k, label = lb, inp = UI.input(d)} end
- local BTNS = {{"New", function() ask("new", "New: ", "note.txt") end}, {"Edit", function() local it = c.ls[c.i] if it and not it.dir then c:open(it, true) end end}, {"Mkdir", function() ask("mkdir", "Dir: ", "dir1") end}, {"Del", del}, {"Wall", wall}, {"Reload", function() c:load() c.msg = "reloaded" end}}
+ local BTNS = {{"New", function() ask("new", "New:", "note.txt") end}, {"Edit", function() local it = c.ls[c.i] if it and not it.dir then c:open(it, true) end end}, {"Dir", function() ask("mkdir", "Dir:", "dir1") end}, {"Del", del}, {"Wall", wall}, {"Rel", function() c:load() c.msg = "ok" end}}
  local function pw_(w) return mn(c.pw, mx(80, w // 2)) end
  function c:draw(s, w, h)
   G.fill(0, 0, w, h, c.bg) G.fill(0, 0, w, 24, c.fg, 20)
@@ -77,7 +80,7 @@ function M.new(W, args)
   end
   G.fill(0, h - 24, w, 24, fg, 20)
   if c.pr then G.text(6, h - 20, c.pr.label, 0x88ccff) local lx = 6 + #c.pr.label * 8 UI.draw_input(c.pr.inp, lx, h - 20, w - lx - 8, fg)
-  else G.text(6, h - 20, U.fit(c.msg ~= "" and c.msg or "Enter open E edit N new W wall F7 mkdir Del rm Alt+1..4", w - 12), fg) end
+  else G.text(6, h - 20, U.fit(c.msg ~= "" and c.msg or "Enter:open E:edit N:new W:wall F7:dir Del:rm", w - 12), fg) end
  end
  function c:key(k, m, ev)
   if c.pr then
@@ -85,7 +88,7 @@ function M.new(W, args)
    if k == 10 then
     local pr = c.pr c.pr = nil local nm = U.trim(pr.inp.t)
     if nm ~= "" then
-     if #nm > 15 or nm:find("/", 1, true) or nm:find("..", 1, true) then c.msg = "bad or >15 char name" return true end
+     if #nm>47 or nm:find("/",1,true) or nm:find("..",1,true) then c.msg="bad name" return true end
      local p = join(c.path, nm)
      if pr.kind == "new" then local ok, e = F.write(p, "") c.msg = ok and ("new " .. nm) or tostring(e or "fail") c:load() if ok then W.run("cravgedit " .. p) end
      else c.msg = F.mkdir(p) and ("mkdir " .. nm) or "fail" c:load() end
@@ -94,8 +97,8 @@ function M.new(W, args)
   end
   local it, b = c.ls[c.i], ev and ev.base or k if b >= 65 and b <= 90 then b = b + 32 end
   if k == term.UP then c.i = mx(1, c.i - 1) elseif k == term.DOWN then c.i = mn(#c.ls, c.i + 1)
-  elseif k == 10 and it then c:open(it) elseif k == 8 then c:open({n = "..", dir = true})
-  elseif k == term.F1 + 4 then c:load() c.msg = "reloaded" elseif k == term.DEL then del() elseif k == term.F1 + 6 then BTNS[3][2]()
+   elseif k == 10 and it then c:open(it) elseif k == 8 then c:open({n = "..", dir = true})
+   elseif k == term.F1 + 4 then c:load() c.msg = "ok" elseif k == term.DEL then del() elseif k == term.F1 + 6 then BTNS[3][2]()
   elseif (m & 14) == 0 and b == 101 and it and not it.dir then c:open(it, true)
   elseif (m & 14) == 0 and b == 110 then BTNS[1][2]() elseif (m & 14) == 0 and b == 119 then wall()
   elseif k >= 49 and k <= 57 and (m & 4) ~= 0 and books[k - 48] then local bp = norm(books[k - 48].a.path or "/") if F.isdir(bp) then c.path = bp c.i, c.top = 1, 0 c:load() else c.msg = "missing " .. bp end

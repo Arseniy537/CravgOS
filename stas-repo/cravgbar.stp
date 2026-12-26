@@ -1,5 +1,5 @@
 --stas-bundle
-@@ cravgbar 5499
+@@ cravgbar 7490
 --lua
 --needs cravgwm
 --members 
@@ -27,22 +27,64 @@ function M.new(W, args)
     else
       self.items = {
         {tag = "launcher", a = {label = "Term", command = "cravgterm"}},
+        {tag = "launcher", a = {label = "Web", command = "cravgnative /bin/liteweb.elf"}},
+        {tag = "launcher", a = {label = "View", command = "cravgnative /bin/cravgview.elf"}},
+        {tag = "launcher", a = {label = "Media", command = "cravgnative /bin/cravgmedia.elf"}},
         {tag = "launcher", a = {label = "Files", command = "cravgfm"}},
-        {tag = "launcher", a = {label = "Edit", command = "cravgedit"}},
-        {tag = "launcher", a = {label = "Paint", command = "cravgpaint"}},
-        {tag = "launcher", a = {label = "Web", command = "cravgweb"}},
-        {tag = "launcher", a = {label = "LiteWeb", command = "cravgnative /bin/liteweb.elf"}},
-        {tag = "launcher", a = {label = "Play", command = "cravgplay"}},
-        {tag = "launcher", a = {label = "Conf", command = "cravgconf"}},
         {tag = "launcher", a = {label = "Task", command = "cravgtask"}},
+        {tag = "launcher", a = {label = "Conf", command = "cravgconf"}},
         {tag = "desktops", a = {}},
         {tag = "taskbar", a = {}},
+        {tag = "tray", a = {}},
         {tag = "clock", a = {format = "%H:%M"}}
       }
     end
   end
   c:reload()
   local function text(self, i, t, x, w) gfx.text(x + 6, (h - 16 * self.sc) // 2, U.fit(t, w - 12, self.sc), self.fg, self.sc) end
+  local function add_tray(put, sc)
+    -- RU/EN раскладка (клик переключает, синхронизируется с Alt+Shift)
+    if os.kbd_layout then
+      local lay = os.kbd_layout() == "ru" and "RU" or "EN"
+      put(#lay * 8 * sc + 12, "right", function(px, w)
+        gfx.fill(px, 4, w, h - 8, lay == "RU" and 0x2563eb or 0x334155)
+        text(c, 0, lay, px, w)
+      end, function() os.kbd_layout("toggle") c.sig = "" end)
+    end
+    -- Громкость аудио (клик циклически 100/75/50/25/0)
+    if type(audio) == "table" and audio.info and audio.volume then
+      local ai = audio.info()
+      local v = ai and ai.volume or 80
+      local vs = "V" .. tostring(v)
+      put(#vs * 8 * sc + 12, "right", function(px, w)
+        gfx.fill(px, 4, w, h - 8, v > 0 and 0x1e3a5f or 0x475569)
+        text(c, 0, vs, px, w)
+      end, function()
+        local nv = v >= 100 and 0 or (v + 25 > 100 and 100 or v + 25)
+        audio.volume(nv) c.sig = ""
+      end)
+    end
+    -- Индикатор сети
+    if os.net_info then
+      local ni = os.net_info()
+      local ns = ni and (ni.up and "NET" or (ni.ok and "LAN" or "OFF")) or "OFF"
+      local nc = ni and (ni.up and 0x15803d or (ni.ok and 0xa16207 or 0x475569)) or 0x475569
+      put(#ns * 8 * sc + 12, "right", function(px, w)
+        gfx.fill(px, 4, w, h - 8, nc)
+        text(c, 0, ns, px, w)
+      end)
+    end
+    -- Индикатор ОЗУ (клик открывает Task Manager)
+    if os.perf then
+      local pf = os.perf()
+      local rk = pf and pf.ram_used_kib or 0
+      local rs = tostring(rk // 1024) .. "." .. tostring((rk % 1024) * 10 // 1024) .. "M"
+      put(#rs * 8 * sc + 12, "right", function(px, w)
+        gfx.fill(px, 4, w, h - 8, 0x2b3648)
+        text(c, 0, rs, px, w)
+      end, function() W.run("cravgtask") end)
+    end
+  end
   function c:layout()                                   -- вычислить вид и области нажатия
     local x, r, hits, draw = 4, W.sw - 4, {}, {}
     local sc = self.sc
@@ -52,7 +94,7 @@ function M.new(W, args)
       draw[#draw + 1] = {px, w, d}
       if hit then hits[#hits + 1] = {px, w, hit} end
     end
-    local tasks
+    local tasks, has_tray
     for _, n in ipairs(self.items) do
       local t, na = n.tag, n.a
       if t == "launcher" then
@@ -66,6 +108,9 @@ function M.new(W, args)
       elseif t == "clock" then
         local s = U.clock(na.format or "%H:%M")
         put(#s * 8 * sc + 14, "right", function(px, w) text(self, 0, s, px, w) end)
+      elseif t == "tray" then
+        has_tray = true
+        add_tray(put, sc)
       elseif t == "text" then
         local s = na.value or ""
         put(#s * 8 * sc + 14, "right", function(px, w) text(self, 0, s, px, w) end)
@@ -80,6 +125,7 @@ function M.new(W, args)
         put(#s * 8 * sc + 14, "right", function(px, w) text(self, 0, s, px, w) end)
       elseif t == "taskbar" then tasks = true end
     end
+    if not has_tray then add_tray(put, sc) end
     if tasks then
       local list = {}
       for _, w in ipairs(W.wins) do if not w.kind and (w.desk == 0 or w.desk == W.desk) then list[#list + 1] = w end end
@@ -101,7 +147,8 @@ function M.new(W, args)
     for _, d in ipairs(self.drawl) do d[3](d[1], d[2]) end
   end
   function c:tick()
-    local sig = {W.desk, W.focus and W.focus.id or 0, U.clock("%H%M%S")}
+    local lay = os.kbd_layout and os.kbd_layout() or "en"
+    local sig = {W.desk, W.focus and W.focus.id or 0, U.clock("%H%M%S"), lay}
     for _, w in ipairs(W.wins) do if not w.kind then sig[#sig + 1] = w.title .. (w.icon and "i" or "") .. w.desk end end
     sig = table.concat(sig, "|")
     if sig ~= self.sig then self.sig = sig return true end
