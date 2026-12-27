@@ -2,6 +2,7 @@
 --needs cravgwm
 -- cravgbar - panel in the style of tint2: launchers, desktops, taskbar, clock. Config: /etc/cravgwm/cravgbar.xml
 local M = {single = true}
+local RUL = {Apps="Прил",Term="Терм",Web="Сеть",View="Фото",Media="Медиа",Files="Файлы",Task="Задачи",Conf="Настр"}
 function M.new(W, args)
   local UI, U = W.ui, W.u
   local a, h
@@ -23,9 +24,9 @@ function M.new(W, args)
       for _, n in ipairs(items_node.k or {}) do self.items[#self.items + 1] = n end
     else
       self.items = {
+        {tag = "launcher", a = {label = "Apps", command = "cravgnative /bin/cravgstore.elf"}},
         {tag = "launcher", a = {label = "Term", command = "cravgterm"}},
         {tag = "launcher", a = {label = "Web", command = "cravgnative /bin/liteweb.elf"}},
-        {tag = "launcher", a = {label = "View", command = "cravgnative /bin/cravgview.elf"}},
         {tag = "launcher", a = {label = "Media", command = "cravgnative /bin/cravgmedia.elf"}},
         {tag = "launcher", a = {label = "Files", command = "cravgfm"}},
         {tag = "launcher", a = {label = "Task", command = "cravgtask"}},
@@ -41,7 +42,6 @@ function M.new(W, args)
   c:reload()
   local function text(self, i, t, x, w) gfx.text(x + 6, (h - 16 * self.sc) // 2, U.fit(t, w - 12, self.sc), self.fg, self.sc) end
   local function add_tray(put, sc)
-    -- RU/EN раскладка (клик переключает, синхронизируется с Alt+Shift)
     if os.kbd_layout then
       local lay = os.kbd_layout() == "ru" and "RU" or "EN"
       put(#lay * 8 * sc + 12, "right", function(px, w)
@@ -49,7 +49,6 @@ function M.new(W, args)
         text(c, 0, lay, px, w)
       end, function() os.kbd_layout("toggle") c.sig = "" end)
     end
-    -- Громкость аудио (клик циклически, колесо +/-5%)
     if type(audio) == "table" and audio.info and audio.volume then
       local ai = audio.info()
       local v = ai and ai.volume or 80
@@ -62,7 +61,6 @@ function M.new(W, args)
         audio.volume(nv) c.sig = ""
       end)
     end
-    -- Индикатор сети
     if os.net_info then
       local ni = os.net_info()
       local ns = ni and (ni.up and "NET" or (ni.ok and "LAN" or "OFF")) or "OFF"
@@ -72,7 +70,6 @@ function M.new(W, args)
         text(c, 0, ns, px, w)
       end)
     end
-    -- Индикатор ОЗУ (клик открывает Task Manager)
     if os.perf then
       local pf = os.perf()
       local rk = pf and pf.ram_used_kib or 0
@@ -83,9 +80,10 @@ function M.new(W, args)
       end, function() W.run("cravgtask") end)
     end
   end
-  function c:layout()                                   -- вычислить вид и области нажатия
+  function c:layout()
     local x, r, hits, draw = 4, W.sw - 4, {}, {}
-    local sc = self.sc
+    local sc, ru = self.sc, os.lang and os.lang() == "ru"
+    local function tw(s) return gfx.textw and gfx.textw(s, sc) or (#s * 8 * sc) end
     local function put(w, side, d, hit)
       local px
       if side == "right" then r = r - w px = r r = r - 4 else px = x x = x + w + 4 end
@@ -97,7 +95,8 @@ function M.new(W, args)
       local t, na = n.tag, n.a
       if t == "launcher" then
         local lab = na.label or na.command or "?"
-        put(#lab * 8 * sc + 14, "left", function(px, w) gfx.fill(px, 3, w, h - 6, self.hl, 90) text(self, 0, lab, px, w) end, function() W.run(na.command) end)
+        if ru and RUL[lab] then lab = RUL[lab] end
+        put(tw(lab) + 14, "left", function(px, w) gfx.fill(px, 3, w, h - 6, self.hl, 90) text(self, 0, lab, px, w) end, function() W.run(na.command) end)
       elseif t == "desktops" then
         for i = 1, W.cfg.desktops do
           local lab = W.cfg.dnames[i] or tostring(i)
@@ -152,7 +151,7 @@ function M.new(W, args)
     for _, d in ipairs(self.drawl) do d[3](d[1], d[2]) end
   end
   function c:tick()
-    local lay = os.kbd_layout and os.kbd_layout() or "en"
+    local lay = (os.kbd_layout and os.kbd_layout() or "en") .. (os.lang and os.lang() or "en")
     local sig = {W.desk, W.focus and W.focus.id or 0, U.clock("%H%M%S"), lay}
     for _, w in ipairs(W.wins) do if not w.kind then sig[#sig + 1] = w.title .. (w.icon and "i" or "") .. w.desk end end
     sig = table.concat(sig, "|")

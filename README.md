@@ -1,15 +1,29 @@
-# Cravgos (CravOS) v0.14.0 (x86_64)
+# Cravgos (CravOS) v0.15.0 (x86_64)
 
 **Cravgos** — учебная автономная 64-битная операционная система (**x86_64 / AMD64 Long Mode**), написанная на freestanding Си/C++ и ассемблере без использования стандартной библиотеки (`libc`).
 
-ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), занимает всего **~3.5–3.7 МиБ ОЗУ в фоне**, поддерживает реальное железо (**Intel HDA/AC'97/SB16**, **e1000/e1000e/RTL8139/RTL8168-8169/VirtIO-Net**, **SATA AHCI**, **FAT32**, **ACPI `poweroff`/reboot**), безлимитную ФС (`CravgFS v3`), HTTP `gzip`, раскладку **RU/EN (`Alt+Shift`)**, нативный браузер **`liteweb.elf`**, просмотрщик фото **`cravgview.elf`** и медиаплеер **`cravgmedia.elf`**.
+ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), занимает всего **~3.6–3.8 МиБ ОЗУ в фоне**, поддерживает реальное железо (**Intel HDA/AC'97/SB16**, **e1000/e1000e/RTL8139/RTL8168-8169/VirtIO-Net**, **SATA AHCI**, **FAT32**, **ACPI `poweroff`/reboot**), безлимитную ФС (`CravgFS v3`), **единую систему приложений** (`.capp`, `CravgStore`, ABI v2, SDK для C/C++/Rust/Zig, безопасная песочница **WebAssembly**, эмулятор **CHIP-8**), локализацию **EN / RU**, нативный браузер **`liteweb.elf`**, просмотрщик фото **`cravgview.elf`** и медиаплеер **`cravgmedia.elf`**.
 
 > Документация проекта разделена по тематическим файлам:
-> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.14.0`)
-> - **Архитектура системы**: [`ARCHITECTURE.md`](ARCHITECTURE.md) (карта памяти ~3.5 МиБ, `kheap`, ISO9660, ELF64 ABI, `litehtml`, CravgFS v3, SATA AHCI/FAT32, HDA/NIC/ACPI и `cravgwm`)
+> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.15.0`)
+> - **Архитектура системы**: [`ARCHITECTURE.md`](ARCHITECTURE.md) (карта памяти ~3.6 МиБ, `kheap`, ISO9660, ELF64 ABI v2, `.capp`, `litehtml`, CravgFS v3, HDA/NIC/ACPI и `cravgwm`)
+> - **SDK разработчика**: [`sdk/README.md`](sdk/README.md) (C/C++, Rust `no_std`, Zig, WebAssembly `.wasm`)
 > - **Версия системы**: единый источник истины в [`VERSION`](VERSION) и [`version.h`](version.h) (`CRAVGOS_VERSION` в Си и Lua)
 
 ---
+
+## Что нового в версии 0.15.0
+
+1. **Единая система приложений и `CravgStore`**:
+   - Формат бинарных пакетов **`CAPP1` (`.capp`)**, манифесты `app.ini`, единый реестр и ассоциации файлов ([capp.h](capp.h)).
+   - Графический магазин приложений **`CravgStore`** (`/bin/cravgstore.elf`) поверх `stas` — без отдельного сервера, с категориями, поиском и кнопками `Install / Open / Remove`.
+2. **Фундамент для эмуляторов и других языков программирования**:
+   - **`cravg_abi v2`**: микросекундный таймер `now_us()`, реальная матрица нажатых клавиш `key_down()`, потоковый PCM-буфер `audio_stream_push()`, уведомления `notify()`.
+   - Общий UI-тулкит [sdk/cravg_ui.h](sdk/cravg_ui.h) и шаблоны SDK для **C**, **Rust (`no_std`)** и **Zig**.
+   - **Безопасная песочница WebAssembly 1.0 MVP** (`/bin/cravgwasm.elf` + `/share/demo.wasm`, команда `wasm`).
+   - **Эмулятор CHIP-8** (`/bin/cravgemu.elf`) с 60 Гц таймером, PCM-звуком и 3 встроенными играми (*Pong*, *Breakout*, *Demo*).
+3. **Локализация интерфейса `EN / RU`**:
+   - Встроенный UTF-8→CP866 рендеринг кириллицы в `gx_text()`, команда `locale [en|ru]` и живой переключатель `EN / RU` в `cravgconf`, `CravgStore` и на панели `cravgbar`.
 
 ## Что нового в версии 0.14.0
 

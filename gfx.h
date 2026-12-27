@@ -186,34 +186,59 @@ static u32 gx_getpx(int x, int y) {
     if (x < 0 || y < 0 || x >= t->w || y >= t->h) return 0;
     return t->px[(u32)y * (u32)t->w + (u32)x];
 }
+static u8 gx_next_glyph(const char *s, int len, int *idx) {
+    u8 b0 = (u8)s[*idx];
+    if (b0 == 0xD0u && *idx + 1 < len) {
+        u8 b1 = (u8)s[*idx + 1];
+        if (b1 == 0x81u) { *idx += 2; return 0xF0u; }                       /* Ё */
+        if (b1 >= 0x90u && b1 <= 0xBFu) { *idx += 2; return (u8)(0x80u + (b1 - 0x90u)); } /* А..Я, а..п */
+    } else if (b0 == 0xD1u && *idx + 1 < len) {
+        u8 b1 = (u8)s[*idx + 1];
+        if (b1 == 0x91u) { *idx += 2; return 0xF1u; }                       /* ё */
+        if (b1 >= 0x80u && b1 <= 0x8Fu) { *idx += 2; return (u8)(0xE0u + (b1 - 0x80u)); } /* р..я */
+    }
+    (*idx)++;
+    return b0;
+}
+static int gx_textw(const char *s, int len, int scale) {
+    if (scale < 1) scale = 1;
+    if (scale > 4) scale = 4;
+    int cnt = 0, k = 0;
+    while (k < len) { (void)gx_next_glyph(s, len, &k); cnt++; }
+    return cnt * 8 * scale;
+}
 static int gx_text(int x, int y, const char *s, int len, u32 rgb, int scale) {   /* возвращает ширину в пикселях */
     struct gsurf *t = &gx_s[gx_tgt];
     if (scale < 1) scale = 1;
     if (scale > 4) scale = 4;
     u32 full = 0xFF000000u | (rgb & 0xFFFFFF);
-    int x0 = x;
-    for (int k = 0; k < len; k++, x += 8 * scale) {
-        if (x + 8 * scale <= gx_cx0 || x >= gx_cx1 || y + 16 * scale <= gx_cy0 || y >= gx_cy1) continue;
-        const u8 *g = gx_font + ((u8)s[k]) * 16;
-        for (int r = 0; r < 16; r++) {
-            u8 bits = g[r];
-            if (!bits) continue;
-            for (int sy = 0; sy < scale; sy++) {
-                int py = y + r * scale + sy;
-                if (py < gx_cy0 || py >= gx_cy1) continue;
-                u32 *row = t->px + (u32)py * (u32)t->w;
-                for (int c = 0; c < 8; c++) {
-                    if (!(bits & (0x80 >> c))) continue;
-                    for (int sx = 0; sx < scale; sx++) {
-                        int px = x + c * scale + sx;
-                        if (px >= gx_cx0 && px < gx_cx1) row[px] = full;
+    int x0 = x, k = 0, cnt = 0;
+    while (k < len) {
+        u8 ch = gx_next_glyph(s, len, &k);
+        cnt++;
+        if (x + 8 * scale > gx_cx0 && x < gx_cx1 && y + 16 * scale > gx_cy0 && y < gx_cy1) {
+            const u8 *g = gx_font + ((u32)ch) * 16;
+            for (int r = 0; r < 16; r++) {
+                u8 bits = g[r];
+                if (!bits) continue;
+                for (int sy = 0; sy < scale; sy++) {
+                    int py = y + r * scale + sy;
+                    if (py < gx_cy0 || py >= gx_cy1) continue;
+                    u32 *row = t->px + (u32)py * (u32)t->w;
+                    for (int c = 0; c < 8; c++) {
+                        if (!(bits & (0x80 >> c))) continue;
+                        for (int sx = 0; sx < scale; sx++) {
+                            int px = x + c * scale + sx;
+                            if (px >= gx_cx0 && px < gx_cx1) row[px] = full;
+                        }
                     }
                 }
             }
         }
+        x += 8 * scale;
     }
-    if (gx_tgt == 0 && len > 0) gx_dirty(x0 < gx_cx0 ? gx_cx0 : x0, y < gx_cy0 ? gx_cy0 : y, x > gx_cx1 ? gx_cx1 : x, y + 16 * scale > gx_cy1 ? gx_cy1 : y + 16 * scale);
-    return len * 8 * scale;
+    if (gx_tgt == 0 && cnt > 0) gx_dirty(x0 < gx_cx0 ? gx_cx0 : x0, y < gx_cy0 ? gx_cy0 : y, x > gx_cx1 ? gx_cx1 : x, y + 16 * scale > gx_cy1 ? gx_cy1 : y + 16 * scale);
+    return cnt * 8 * scale;
 }
 /* копирование/смешивание части поверхности src в цель; ga < 0 - копия, иначе смешивание с учётом альфы пикселя и ga (0..255) */
 static void gx_blit(int src, int dx, int dy, int sx, int sy, int w, int h, int ga) {

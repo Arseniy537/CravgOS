@@ -5,6 +5,22 @@
 
 ---
 
+## [0.15.0] — 2026-12-27
+
+### Единая система приложений и магазин CravgStore
+- **Формат бинарных пакетов `CAPP1` (`.capp`) и реестр приложений ([capp.h](capp.h)):** единое описание (`app.ini`) для нативных ELF64, Lua и WebAssembly приложений с поддержкой gzip-сжатия, SHA-256 проверки в `stas` и автоматических ассоциаций файлов (`.ch8`, `.wasm`, `.png`, `.mp3`, `.html`, `.txt` и пользовательских).
+- **Графический магазин приложений `CravgStore` ([apps/cravgstore.cpp](apps/cravgstore.cpp), `/bin/cravgstore.elf`):** работает напрямую поверх `stas` (GitHub + встроенный офлайн-каталог, без отдельного сервера) — категории, поиск, бейджи типа (`ELF64` / `WASM` / `Lua`), кнопки `Open` / `Install` / `Remove`, переключатель языка `EN / RU`.
+- **Кнопка `Apps` (`Прил`) на `cravgbar`**, пункты `App Store`, `CHIP-8 Emulator`, `WASM Sandbox` в `menu.xml`, команды `store`, `emu`, `wasm`, `apps`, `locale` в CLI и терминале `cravgterm`.
+
+### Подготовка к эмуляторам, другим языкам и локализации EN/RU
+- **`cravg_abi v2` ([cravg_abi.h](cravg_abi.h)):** обратно совместимое расширение ABI — микросекундный таймер `now_us()`, матрица удержания клавиш в реальном времени `key_down(scancode)`, потоковый PCM-буфер реального времени `audio_stream_push()` / `audio_stream_queued()` ([audio.h](audio.h)), уведомления `notify()`, открытие файлов по ассоциациям `open_file()`, локализация `locale_get/set()`, управление пакетами `apps_list/pkg_install/pkg_remove()`.
+- **Общий C/C++ UI-тулкит ([sdk/cravg_ui.h](sdk/cravg_ui.h)) и многоязычный SDK ([sdk/README.md](sdk/README.md)):** готовые шаблоны FFI-приложений на чистом **C**, **Rust (`no_std`)** и **Zig**.
+- **Безопасная песочница WebAssembly 1.0 MVP ([apps/cravgwasm.cpp](apps/cravgwasm.cpp), `/bin/cravgwasm.elf` + `/share/demo.wasm`):** изолированная 64 КБ линейная память с проверкой границ и лимитом инструкций на кадр (невозможно уронить или повесить ядро), запуск из CLI (`wasm /share/demo.wasm`) и в окне WM (60 FPS).
+- **Эмулятор CHIP-8 ([apps/cravgemu.cpp](apps/cravgemu.cpp), `/bin/cravgemu.elf`):** полноценный 35-опкодовый эмулятор на ABI v2 с 60 Гц таймером, удержанием клавиш, PCM-бипером 440 Гц, 3 встроенными играми (*Pong*, *Breakout*, *Demo*) и загрузкой `.ch8` файлов.
+- **Локализация интерфейса `EN / RU`:** встроенный UTF-8→CP866 рендеринг кириллицы в `gx_text()` / `gx_textw()` ([gfx.h](gfx.h)) и UTF-8-корректный `U.fit()` в WM, настройка `/etc/locale.conf` и мгновенное переключение `EN / RU` в `cravgconf` и `CravgStore`.
+
+---
+
 ## [0.14.0] — 2026-12-27
 
 ### Поддержка реального железа

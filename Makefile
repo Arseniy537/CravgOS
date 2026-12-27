@@ -15,7 +15,7 @@ else
     RM ?= rm -rf
 endif
 
-NATIVE_APPS = iso_root/bin/hello.elf iso_root/bin/demo.elf iso_root/bin/liteweb.elf iso_root/bin/cravgview.elf iso_root/bin/cravgmedia.elf
+NATIVE_APPS = iso_root/bin/hello.elf iso_root/bin/demo.elf iso_root/bin/liteweb.elf iso_root/bin/cravgview.elf iso_root/bin/cravgmedia.elf iso_root/bin/cravgstore.elf iso_root/bin/cravgemu.elf iso_root/bin/cravgwasm.elf
 
 all: bootx64.efi $(NATIVE_APPS) cravgos.iso cravgos.bin
 
@@ -67,9 +67,30 @@ iso_root/bin/cravgmedia.elf: apps/cravgmedia.cpp apps/media_codecs.o apps/media_
 	ld $(APP_LDFLAGS) -o apps/cravgmedia.raw sdk/cravg_rt.o sdk/cravg_stl_rt.o apps/media_codecs.o apps/cravgmedia.o
 	$(PYTHON) tools/mkelf.py apps/cravgmedia.raw $@
 
+iso_root/bin/cravgstore.elf: apps/cravgstore.cpp sdk/cravg_rt.o sdk/cravg_sdk.h sdk/cravg_ui.h cravg_abi.h tools/mkelf.py
+	$(PYTHON) -c "import os; os.makedirs('iso_root/bin', exist_ok=True)"
+	g++ $(CXXFLAGS_APP) -c $< -o apps/cravgstore.o
+	ld $(APP_LDFLAGS) -o apps/cravgstore.raw sdk/cravg_rt.o apps/cravgstore.o
+	$(PYTHON) tools/mkelf.py apps/cravgstore.raw $@
+
+iso_root/bin/cravgemu.elf: apps/cravgemu.cpp sdk/cravg_rt.o sdk/cravg_sdk.h sdk/cravg_ui.h cravg_abi.h tools/mkelf.py
+	$(PYTHON) -c "import os; os.makedirs('iso_root/bin', exist_ok=True)"
+	g++ $(CXXFLAGS_APP) -c $< -o apps/cravgemu.o
+	ld $(APP_LDFLAGS) -o apps/cravgemu.raw sdk/cravg_rt.o apps/cravgemu.o
+	$(PYTHON) tools/mkelf.py apps/cravgemu.raw $@
+
+iso_root/bin/cravgwasm.elf: apps/cravgwasm.cpp sdk/cravg_rt.o sdk/cravg_sdk.h sdk/cravg_ui.h cravg_abi.h tools/mkelf.py
+	$(PYTHON) -c "import os; os.makedirs('iso_root/bin', exist_ok=True)"
+	g++ $(CXXFLAGS_APP) -c $< -o apps/cravgwasm.o
+	ld $(APP_LDFLAGS) -o apps/cravgwasm.raw sdk/cravg_rt.o apps/cravgwasm.o
+	$(PYTHON) tools/mkelf.py apps/cravgwasm.raw $@
+
+iso_root/share/demo.wasm: tools/gen_demo_wasm.py
+	$(PYTHON) tools/gen_demo_wasm.py $@
+
 boot_iso.o: boot_iso.s cyrfont.inc
 	as $< -o $@
-kernel.o: kernel.c version.h kheap.h iso9660.h cravg_abi.h elf.h audio.h acpi.h nic.h storage.h fat32.h lua.h luagfx.h gfx.h fbcon.h stas.h stas_lua_pkgs.h fs.h net.h http.h html.h crypto.h tls.h image.h cyrfont.h
+kernel.o: kernel.c version.h kheap.h iso9660.h cravg_abi.h elf.h capp.h audio.h acpi.h nic.h storage.h fat32.h lua.h luagfx.h gfx.h fbcon.h stas.h stas_lua_pkgs.h fs.h net.h http.h html.h crypto.h tls.h image.h cyrfont.h
 	gcc $(CFLAGS) -c $< -o $@
 # Lua-пакеты из stas-repo/ встраиваются в ядро для офлайн-режима (stas repo offline)
 stas_lua_pkgs.h: tools/stas_embed.py $(wildcard stas-repo/*.stp)
@@ -85,7 +106,7 @@ cravgos.elf: boot_iso.o kernel.o linker_iso.ld
 	$(PYTHON) -c "import subprocess,re; h=subprocess.check_output(['objdump','-h','$@'],text=True); m={n:int(sz,16)+int(vma,16) for n,sz,vma in re.findall(r'\.(\w+)\s+([0-9a-f]+)\s+([0-9a-f]+)',h)}; assert m['bss']<0x90000 and m['bigbss']<0x900000, f'section overflow: {m}'"
 cravgos.img: cravgos.elf
 	objcopy -O binary -R .bigbss -R .reloc $< $@
-cravgos.iso: cravgos.img mkiso.py bootx64.efi $(NATIVE_APPS) iso_root/share/fonts.cfp
+cravgos.iso: cravgos.img mkiso.py bootx64.efi $(NATIVE_APPS) iso_root/share/fonts.cfp iso_root/share/demo.wasm
 	$(PYTHON) mkiso.py cravgos.img $@ bootx64.efi --tree iso_root
 
 # Альтернатива: через GRUB (нужны grub-mkrescue, xorriso)

@@ -701,6 +701,14 @@ static void stas_install_bundle(const char *name, const struct stas_ent *e, cons
 static int stas_install_raw(const char *name, const char *b, int n) {
     if (!stas_okname(name) || !b || n <= 0) { stas_err = "bad package name or empty data"; return -1; }
     if (cmd_find(name)) { stas_err = "name clashes with built-in command"; return -2; }
+#ifdef CAPP_H
+    if (capp_is_pkg((const u8 *)b, (u32)n)) {
+        char cerr[64];
+        int r = capp_install_buf(name, (const u8 *)b, (u32)n, cerr, (int)sizeof cerr);
+        if (r < 0) { stas_err = "damaged CAPP1 package"; return r; }
+        return r;
+    }
+#endif
     if (stas_is_bundle(b, n)) {
         int p = 0, files = 0, ok = 1;
         while (p < n && b[p] != '\n') p++;
@@ -751,6 +759,19 @@ static void stas_install(const char *name) {
     stas_cat(fn, &k, sizeof fn, name); stas_cat(fn, &k, sizeof fn, ".stp");
     const char *b; int n;
     if (stas_get(fn, &b, &n) >= 0) {
+#ifdef CAPP_H
+        if (capp_is_pkg((const u8 *)b, (u32)n)) {
+            char got[65], cerr[64];
+            stas_sha_hex((const u8 *)b, n, got);
+            if (!stas_hexeq(got, e.hash)) {
+                puts("stas: SHA-256 mismatch for CAPP1 "); puts(name); putc('\n');
+            } else {
+                int r = capp_install_buf(name, (const u8 *)b, (u32)n, cerr, (int)sizeof cerr);
+                if (r > 0) { puts("Installed CAPP1 "); puts(name); puts(" ("); putu((u32)r); puts(" files, sha256 ok)\n"); stas_dirty = 1; }
+                else { puts("stas: CAPP1 install error: "); puts(cerr); putc('\n'); }
+            }
+        } else
+#endif
         if (stas_is_bundle(b, n)) { stas_install_bundle(name, &e, b, n); }
         else if (n > FS_FSZ) { puts("stas: package is too big (max "); putu(FS_FSZ); puts(" bytes)\n"); }
         else {

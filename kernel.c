@@ -216,6 +216,10 @@ static u32 now_ms(void) {              /* миллисекунды; вызыва
     while (pit_rem >= 1193) { pit_rem -= 1193; pit_ms++; }
     return pit_ms;
 }
+static u64 now_us(void) {              /* микросекунды по PIT (1.193182 МГц) */
+    (void)now_ms();
+    return (u64)pit_ms * 1000ULL + ((u64)pit_rem * 1000ULL) / 1193ULL;
+}
 static u32 uptime_s(void) { return now_ms() / 1000u; }
 static void delay_ms(u32 ms) {
     fbc_sync();
@@ -349,6 +353,7 @@ static const char smap[128] = {
     'Z','X','C','V','B','N','M','<','>','?',0,'*',0,' '
 };
 static int shift, ext, ctrl_, alt_, super_, kbd_ru, caps_lock;
+static u8 kbd_down_map[128];                         /* реальное состояние нажатия клавиш PS/2 Set-1 для эмуляторов */
 static int kbase;                                    /* физическая клавиша последнего нажатия (латиница), для gfx.poll */
 static int kmods(void) { return (shift ? 1 : 0) | (ctrl_ ? 2 : 0) | (alt_ ? 4 : 0) | (super_ ? 8 : 0); }   /* для gfx.poll */
 static void kbd_set_leds(void) {
@@ -409,7 +414,8 @@ static int key_poll(void) {            /* -1 если клавиши нет */
     if (sc == 0xB8) { alt_ = 0; return -1; }
     if (sc == 0x58) { kbd_ru ^= 1; return -1; }                                                  /* F12 */
     if (sc == 0x3A) { caps_lock ^= 1; kbd_set_leds(); return -1; }
-    if (sc & 0x80) return -1;
+    if (sc & 0x80) { kbd_down_map[sc & 0x7F] = 0; return -1; }
+    kbd_down_map[sc] = 1;
     if (sc >= 0x3B && sc <= 0x44) { kbase = K_F1 + (sc - 0x3B); return kbase; }
     char c = kbd_ru ? (shift ? smap_ru[sc] : map_ru[sc]) : (shift ? smap[sc] : map[sc]);
     if (caps_lock && !shift) {
@@ -3602,6 +3608,23 @@ static u8 *lua_vm_save_ptr(int depth) {
 #include "kheap.h"
 #include "iso9660.h"
 #include "elf.h"
+static int capp_iso_exists(const char *p) { u32 lba = 0, sz = 0; int id = 0; return iso_present && iso_stat(p, &lba, &sz, &id) == 0 && !id; }
+static u8 *capp_gunzip_alloc(const u8 *src, u32 slen, u32 *out_sz) {
+    if (!src || slen < 18u) return 0;
+    u32 cap = (u32)src[slen - 4] | ((u32)src[slen - 3] << 8) | ((u32)src[slen - 2] << 16) | ((u32)src[slen - 1] << 24);
+    if (cap < 64u) cap = slen * 4u + 256u;
+    if (cap > 8u * 1024u * 1024u) cap = 8u * 1024u * 1024u;
+    u8 *dst = (u8 *)kmalloc(cap + 16u);
+    if (!dst) return 0;
+    int r = gzip_decompress(src, (int)slen, dst, (int)cap);
+    if (r < 0) { kfree(dst); return 0; }
+    if (out_sz) *out_sz = (u32)r;
+    return dst;
+}
+#define CAPP_SYNC_FS() fs_sync()
+#define CAPP_ISO_EXISTS capp_iso_exists
+#define CAPP_GUNZIP_ALLOC capp_gunzip_alloc
+#include "capp.h"
 
 /* Включаем SSE/SSE2 для нативных C++ приложений и будущих движков (litehtml / stb_truetype) */
 static void cpu_enable_sse(void) {
@@ -3904,6 +3927,28 @@ static const char *kern_take_launch(char *dst, int max) {
     return dst;
 }
 
+static char wm_notify_pending[192];
+static int abi_key_down(int sc) { return (sc >= 0 && sc < 128) ? (int)kbd_down_map[sc] : 0; }
+static void abi_notify(const char *msg) {
+    if (!msg || !*msg) return;
+    web_scpy(wm_notify_pending, (int)sizeof wm_notify_pending, msg);
+}
+static const char *kern_take_notify(char *dst, int max) {
+    if (!wm_notify_pending[0]) return 0;
+    web_scpy(dst, max, wm_notify_pending);
+    wm_notify_pending[0] = 0;
+    return dst;
+}
+static int abi_open_file(const char *path) {
+    char cmd[192];
+    if (!capp_resolve_assoc(path, cmd, (int)sizeof cmd)) return -1;
+    return abi_wm_launch(cmd);
+}
+static int stor_install_pkg(const char *name);
+static int kern_pkg_remove(const char *name);
+static int abi_pkg_install(const char *name) { return stor_install_pkg(name) ? 0 : -1; }
+static int abi_pkg_remove(const char *name) { return kern_pkg_remove(name); }
+
 static const struct cravg_api cravg_kernel_api = {
     CRAVG_ABI_VERSION, (cravg_u32)sizeof(struct cravg_api), CRAVGOS_VERSION,
     kmalloc, kcalloc, krealloc, kfree, kheap_stats,
@@ -3916,12 +3961,20 @@ static const struct cravg_api cravg_kernel_api = {
     audio_tone_nb, audio_play_wav_buf, audio_stop, audio_set_volume, audio_driver_name,
     abi_clip_get, abi_clip_set,
     abi_http_async_start, abi_http_async_step, abi_http_async_cancel,
-    abi_fs_read_alloc, abi_fs_list_dir, abi_kbd_layout, abi_wm_launch, abi_audio_status
+    abi_fs_read_alloc, abi_fs_list_dir, abi_kbd_layout, abi_wm_launch, abi_audio_status,
+    now_us, abi_key_down, audio_stream_push, audio_stream_queued,
+    abi_notify, abi_open_file, capp_locale_get, capp_locale_set,
+    capp_list_tsv, abi_pkg_install, abi_pkg_remove
 };
 
 #define OS_KBD_LAYOUT abi_kbd_layout
 #define OS_NET_STATUS kern_net_status
 #define NATIVE_TAKE_LAUNCH kern_take_launch
+#define NATIVE_TAKE_NOTIFY kern_take_notify
+#define OS_LOCALE_GET capp_locale_get
+#define OS_LOCALE_SET capp_locale_set
+#define OS_APPS_LIST capp_list_tsv
+#define OS_OPEN_FILE abi_open_file
 #define OS_POWEROFF poweroff
 #define GX_SAVE_SHOT kern_save_shot_bmp
 static void poweroff(void);
@@ -4237,6 +4290,69 @@ static int stor_install_pkg(const char *name) {
         stas_wm_offline(one, 1);
     }
     return stas_node(name) >= 0;
+}
+static int kern_pkg_remove(const char *name) {
+    if (!name || !*name) return -1;
+    int fi = stas_node(name);
+    if (fi >= 0) {
+        if (fsn[fi].dir) {
+            /* Удаляем файлы внутри /apps/<name>/ */
+            for (int i = 0; i < FS_MAXN; i++) {
+                if (fsn[i].used && fsn[i].parent == fi) fs_remove(i);
+            }
+        }
+        fs_remove(fi);
+        fs_sync();
+        return 0;
+    }
+    return -1;
+}
+static void cmd_locale(char *args) {
+    char *a = tok(&args);
+    if (!a) {
+        puts("Locale: "); puts(capp_locale_get());
+        puts("   (usage: locale en | locale ru)\n");
+        return;
+    }
+    if (capp_locale_set(a) == 0) {
+        puts("Locale set to: "); puts(capp_locale_get()); putc('\n');
+    } else {
+        puts("Supported locales: en, ru\n");
+    }
+}
+static void cmd_apps(void) {
+    static char buf[3072] XBSS;
+    int n = capp_list_tsv(buf, (int)sizeof buf);
+    if (n <= 0) { puts("(no apps)\n"); return; }
+    puts("ID           TYPE    STATE  NAME\n");
+    puts("---------------------------------------------\n");
+    int i = 0;
+    while (i < n) {
+        char id[20], nm[32], cat[16], tp[12], inst[4];
+        int col = 0, p = 0;
+        id[0] = nm[0] = cat[0] = tp[0] = inst[0] = 0;
+        while (i < n && buf[i] != '\n') {
+            if (buf[i] == '\t') { col++; p = 0; i++; continue; }
+            char ch = buf[i++];
+            if (col == 0 && p < 19) { id[p++] = ch; id[p] = 0; }
+            else if (col == 1 && p < 31) { nm[p++] = ch; nm[p] = 0; }
+            else if (col == 3 && p < 15) { cat[p++] = ch; cat[p] = 0; }
+            else if (col == 4 && p < 11) { tp[p++] = ch; tp[p] = 0; }
+            else if (col == 5 && p < 3)  { inst[p++] = ch; inst[p] = 0; }
+        }
+        if (i < n && buf[i] == '\n') i++;
+        if (!id[0]) continue;
+        puts(id); for (int k = slen(id); k < 13; k++) putc(' ');
+        puts(tp); for (int k = slen(tp); k < 8; k++) putc(' ');
+        puts(inst[0] == '1' ? "[ok]   " : "[ ]    ");
+        puts(nm); putc('\n');
+    }
+}
+static void cmd_wasm(char *args) {
+    char *p = tok(&args);
+    char err[96];
+    int rc = elf_run_cli("/bin/cravgwasm.elf", p ? p : "/share/demo.wasm", &cravg_kernel_api, err, (int)sizeof err);
+    if (rc < 0 && err[0]) { puts("wasm: "); puts(err); putc('\n'); }
 }
 static int stor_apply_install(const char *u, const char *h, int ru, int tidx, const char *bm) {
     if (u && *u) {
@@ -4710,6 +4826,9 @@ static void run(char *line) {
     else if (streq(cmd, "isols")) cmd_isols(args);
     else if (streq(cmd, "isocat")) cmd_isocat(args);
     else if (streq(cmd, "exec")) cmd_exec(args);
+    else if (streq(cmd, "wasm")) cmd_wasm(args);
+    else if (streq(cmd, "apps")) cmd_apps();
+    else if (streq(cmd, "locale")) cmd_locale(args);
     else if (streq(cmd, "heap")) cmd_heap();
     else if (streq(cmd, "mount")) cmd_mount(args);
     else if (streq(cmd, "umount")) cmd_umount(args);
@@ -4943,10 +5062,13 @@ void kmain(void) {
         "<!-- Cravgos Desktop Right-Click Menu -->\n"
         "<openbox_menu>\n"
         "  <menu id=\"root-menu\" label=\"Cravgos\">\n"
+        "    <item label=\"App Store (CravgStore)\"><action name=\"Execute\"><command>cravgnative /bin/cravgstore.elf</command></action></item>\n"
         "    <item label=\"Terminal\"><action name=\"Execute\"><command>cravgterm</command></action></item>\n"
         "    <item label=\"LiteWeb Browser\"><action name=\"Execute\"><command>cravgnative /bin/liteweb.elf</command></action></item>\n"
         "    <item label=\"Photo Viewer (CravgView)\"><action name=\"Execute\"><command>cravgnative /bin/cravgview.elf</command></action></item>\n"
         "    <item label=\"Media Player (CravgMedia)\"><action name=\"Execute\"><command>cravgnative /bin/cravgmedia.elf</command></action></item>\n"
+        "    <item label=\"CHIP-8 Emulator\"><action name=\"Execute\"><command>cravgnative /bin/cravgemu.elf</command></action></item>\n"
+        "    <item label=\"WASM Sandbox\"><action name=\"Execute\"><command>cravgnative /bin/cravgwasm.elf</command></action></item>\n"
         "    <item label=\"Files\"><action name=\"Execute\"><command>cravgfm</command></action></item>\n"
         "    <item label=\"Editor\"><action name=\"Execute\"><command>cravgedit</command></action></item>\n"
         "    <item label=\"Paint\"><action name=\"Execute\"><command>cravgpaint</command></action></item>\n"
@@ -4972,9 +5094,9 @@ void kmain(void) {
         "<!-- Cravgos Panel (position: bottom | top, launchers, desktops, taskbar, tray, clock) -->\n"
         "<cravgbar position=\"bottom\" height=\"28\" bg=\"#1e1e2e\" fg=\"#dddddd\" highlight=\"#2a5caa\">\n"
         "  <items>\n"
+        "    <launcher label=\"Apps\" command=\"cravgnative /bin/cravgstore.elf\"/>\n"
         "    <launcher label=\"Term\" command=\"cravgterm\"/>\n"
         "    <launcher label=\"Web\" command=\"cravgnative /bin/liteweb.elf\"/>\n"
-        "    <launcher label=\"View\" command=\"cravgnative /bin/cravgview.elf\"/>\n"
         "    <launcher label=\"Media\" command=\"cravgnative /bin/cravgmedia.elf\"/>\n"
         "    <launcher label=\"Files\" command=\"cravgfm\"/>\n"
         "    <launcher label=\"Task\" command=\"cravgtask\"/>\n"
@@ -5016,6 +5138,9 @@ void kmain(void) {
         "  <assoc ext=\"mpg\" command=\"cravgnative /bin/cravgmedia.elf %f\"/>\n"
         "  <assoc ext=\"mpeg\" command=\"cravgnative /bin/cravgmedia.elf %f\"/>\n"
         "  <assoc ext=\"cva\" command=\"cravgnative /bin/cravgmedia.elf %f\"/>\n"
+        "  <assoc ext=\"ch8\" command=\"cravgnative /bin/cravgemu.elf %f\"/>\n"
+        "  <assoc ext=\"wasm\" command=\"cravgnative /bin/cravgwasm.elf %f\"/>\n"
+        "  <assoc ext=\"html\" command=\"cravgnative /bin/liteweb.elf %f\"/>\n"
         "  <bookmark path=\"/home\"/>\n"
         "  <bookmark path=\"/downloads\"/>\n"
         "  <bookmark path=\"/mnt\"/>\n"
@@ -5103,6 +5228,7 @@ void kmain(void) {
         "  </theme>\n"
         "</cravgwm>\n");
     if (need_save && ata_present) disk_save();
+    capp_locale_load();
     acpi_init();
     ms_now = now_ms;
     nic_ok = nic_init_all();

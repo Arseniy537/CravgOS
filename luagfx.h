@@ -27,7 +27,7 @@ enum { G_INIT = C_EXT, G_CLOSE, G_SIZE, G_SIZEOF, G_MEM, G_SURF, G_FREE, G_TARGE
        W_DL_INFO, W_DL_SAVE, W_DL_INSTALL, W_DL_SAVE_IMG, W_DL_PLAY,
        A_INFO, A_TONE, A_PLAY, A_DEMO, A_STOP, A_PAUSE, A_VOL, A_SEEK, A_STEP, A_CVA_INFO, A_CVA_FRAME,
        S_DISKS, S_MOUNTS, S_MKFS, S_MOUNT, S_UMOUNT, S_INST_PKG, S_SET_CONF, S_REBOOT,
-       N_LIST, N_OPEN, N_DRAW, N_TICK, N_KEY, N_MOUSE, N_RESIZE, N_CLOSE, N_TAKE_LAUNCH, O_HEAP, O_KBD, O_NET, O_POWEROFF, G_SAVESHOT };
+       N_LIST, N_OPEN, N_DRAW, N_TICK, N_KEY, N_MOUSE, N_RESIZE, N_CLOSE, N_TAKE_LAUNCH, N_TAKE_NOTIFY, O_HEAP, O_KBD, O_NET, O_POWEROFF, G_SAVESHOT, O_LANG, O_APPS, O_OPEN_FILE };
 
 /* среда: ядро (или тест) определяет эти функции до подключения файла */
 #ifndef PERF_SERIAL_PUTS
@@ -771,6 +771,13 @@ static int lua_ext(int id, struct lval *a, int n) {
 #endif
         return ret1(LNIL);
     }
+    if (id == N_TAKE_NOTIFY) {
+#ifdef NATIVE_TAKE_NOTIFY
+        char nb[256]; nb[0] = 0;
+        if (NATIVE_TAKE_NOTIFY(nb, (int)sizeof nb) && nb[0]) return ret1(lcstr_v(nb));
+#endif
+        return ret1(LNIL);
+    }
     if (id == O_HEAP) {
         u64 u = 0, fr = 0, tot = 0; u32 blk = 0;
         kheap_stats(&u, &fr, &tot, &blk);
@@ -783,6 +790,37 @@ static int lua_ext(int id, struct lval *a, int n) {
         return ret1(ltab_v(t));
     }
 #endif
+    if (id == O_LANG) {
+#ifdef OS_LOCALE_GET
+        if (n > 0 && a[0].t == LT_STR) {
+#ifdef OS_LOCALE_SET
+            OS_LOCALE_SET(a[0].u.s->s);
+#endif
+        }
+        return ret1(lcstr_v(OS_LOCALE_GET()));
+#else
+        return ret1(lcstr_v("en"));
+#endif
+    }
+    if (id == O_APPS) {
+#ifdef OS_APPS_LIST
+        static char ap_buf[4096];
+        int k = OS_APPS_LIST(ap_buf, (int)sizeof ap_buf);
+        return ret1(lstr_v(ap_buf, (u32)(k > 0 ? k : 0)));
+#else
+        return ret1(lcstr_v(""));
+#endif
+    }
+    if (id == O_OPEN_FILE) {
+        const char *p; u32 pl;
+        if (!arg_s(a, n, 0, &p, &pl)) return 0;
+#ifdef OS_OPEN_FILE
+        int r = OS_OPEN_FILE(p);
+        return ret1(lbool_v(r == 0));
+#else
+        return ret1(lbool_v(0));
+#endif
+    }
     if (id == O_KBD) {
 #ifdef OS_KBD_LAYOUT
         int m = -1;
@@ -878,7 +916,7 @@ static int lua_ext(int id, struct lval *a, int n) {
         v = arg_io(a, n, 4, 1); if (L.err) return 0;
         return ret1(lint_v(gx_text((int)x, (int)y, s, (int)l, c, (int)v)));
     }
-    case G_TEXTW: { const char *s; u32 l; if (!arg_s(a, n, 0, &s, &l)) return 0; v = arg_io(a, n, 1, 1); if (L.err) return 0; if (v < 1) v = 1; if (v > 4) v = 4; return ret1(lint_v((lint)l * 8 * v)); }
+    case G_TEXTW: { const char *s; u32 l; if (!arg_s(a, n, 0, &s, &l)) return 0; v = arg_io(a, n, 1, 1); if (L.err) return 0; return ret1(lint_v(gx_textw(s, (int)l, (int)v))); }
     case G_BLIT: {
         lint src, sx = 0, sy = 0, bw = 0, bh = 0, al = -1;
         if (!arg_i(a, n, 0, &src) || !arg_i(a, n, 1, &x) || !arg_i(a, n, 2, &y)) return 0;
@@ -967,6 +1005,7 @@ static void lua_ext_init(void) {
         {"os","perf",O_PERF},{"os","perf_frame",O_PERF_FRAME},{"os","perf_events",O_PERF_EV},
         {"os","perf_mark",O_PERF_MARK},{"os","perf_dump",O_PERF_DUMP},{"os","perf_clear",O_PERF_CLR},{"os","perf_reset",O_PERF_CLR},
         {"os","kbd_layout",O_KBD},{"os","net_info",O_NET},{"os","poweroff",O_POWEROFF},
+        {"os","lang",O_LANG},{"os","apps",O_APPS},{"os","open_file",O_OPEN_FILE},
 #ifdef LUA_WEB
         {"web","open",W_OPEN},{"web","line",W_LINE},{"web","link",W_LINK},
         {"web","start",W_START},{"web","step",W_STEP},{"web","stop",W_STOP},{"web","images",W_IMAGES},
@@ -987,7 +1026,7 @@ static void lua_ext_init(void) {
 #ifdef LUA_NATIVE
         {"native","list",N_LIST},{"native","open",N_OPEN},{"native","draw",N_DRAW},{"native","tick",N_TICK},
         {"native","key",N_KEY},{"native","mouse",N_MOUSE},{"native","resize",N_RESIZE},{"native","close",N_CLOSE},
-        {"native","take_launch",N_TAKE_LAUNCH},
+        {"native","take_launch",N_TAKE_LAUNCH},{"native","take_notify",N_TAKE_NOTIFY},
         {"os","heap",O_HEAP},
 #endif
     };

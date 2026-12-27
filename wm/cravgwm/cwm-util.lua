@@ -58,9 +58,17 @@ return function(W)
   -- cut a string to a pixel width (8 px per character, scale 1..)
   function U.fit(s, w, scale)
     local n = w // (8 * (scale or 1))
-    if #s <= n then return s end
-    if n < 2 then return "" end
-    return s:sub(1, n - 1) .. "~"
+    if n < 1 then return "" end
+    local i, ch, cut = 1, 0, 0
+    while i <= #s do
+      local b = s:byte(i)
+      local st = ((b == 0xD0 or b == 0xD1) and i < #s) and 2 or 1
+      ch = ch + 1
+      if ch == n - 1 then cut = i + st - 1 end
+      if ch > n then return n < 2 and "" or (s:sub(1, cut) .. "~") end
+      i = i + st
+    end
+    return s
   end
   local DN = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
   local MN = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}

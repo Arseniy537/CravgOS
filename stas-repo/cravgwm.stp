@@ -1,5 +1,5 @@
 --stas-bundle
-@@ cravgwm 4984
+@@ cravgwm 5448
 --lua
 --needs cravgbar cravgbg cravgrun cravgterm cravgfm cravgedit cravgpaint cravgweb cravgconf cwm-doc cravgtask cravgplay cravginst cravgnative
 --members cwm-act cwm-comp cwm-conf cwm-deco cwm-input cwm-menu cwm-paint cwm-ui cwm-util cwm-win cwm-wops cwm-xml cwm-xmlf
@@ -73,8 +73,15 @@ local function tick(dt)
       if ap == "cravgview" then W.run("cravgnative /bin/cravgview.elf" .. (ar ~= "" and (" " .. ar) or ""))
       elseif ap == "cravgmedia" then W.run("cravgnative /bin/cravgmedia.elf" .. (ar ~= "" and (" " .. ar) or ""))
       elseif ap == "liteweb" then W.run("cravgnative /bin/liteweb.elf" .. (ar ~= "" and (" " .. ar) or ""))
+      elseif ap == "cravgstore" then W.run("cravgnative /bin/cravgstore.elf" .. (ar ~= "" and (" " .. ar) or ""))
+      elseif ap == "cravgemu" then W.run("cravgnative /bin/cravgemu.elf" .. (ar ~= "" and (" " .. ar) or ""))
+      elseif ap == "cravgwasm" then W.run("cravgnative /bin/cravgwasm.elf" .. (ar ~= "" and (" " .. ar) or ""))
       else W.run(lc) end
     end
+  end
+  if type(native) == "table" and native.take_notify then
+    local nt = native.take_notify()
+    if nt then W.log(nt) end
   end
   if W.comp then W.comp.tick(dt) end
   if #W.logs > 0 and os.ms() - W.logs[1][2] > 15000 then table.remove(W.logs, 1) W.damage(0, 0, sw, 90) end
@@ -1176,7 +1183,7 @@ return function(W)
   function UI.box(x, y, w, h, bg, bd) gfx.fill(x, y, w, h, bd) gfx.fill(x + 1, y + 1, w - 2, h - 2, bg) end
 end
 
-@@ cwm-util 3382
+@@ cwm-util 3633
 --lua
 -- cwm-util - helpers: colors, strings, geometry, clock (module of cravgwm)
 return function(W)
@@ -1237,9 +1244,17 @@ return function(W)
   -- cut a string to a pixel width (8 px per character, scale 1..)
   function U.fit(s, w, scale)
     local n = w // (8 * (scale or 1))
-    if #s <= n then return s end
-    if n < 2 then return "" end
-    return s:sub(1, n - 1) .. "~"
+    if n < 1 then return "" end
+    local i, ch, cut = 1, 0, 0
+    while i <= #s do
+      local b = s:byte(i)
+      local st = ((b == 0xD0 or b == 0xD1) and i < #s) and 2 or 1
+      ch = ch + 1
+      if ch == n - 1 then cut = i + st - 1 end
+      if ch > n then return n < 2 and "" or (s:sub(1, cut) .. "~") end
+      i = i + st
+    end
+    return s
   end
   local DN = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
   local MN = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}

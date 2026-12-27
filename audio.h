@@ -55,10 +55,16 @@ static int aud_dma_on = 0;
 static int aud_playing = 0, aud_paused = 0, aud_loop = 0;
 static u8  aud_widx = 0;
 
-/* Активный источник: тон/ноты или WAV PCM */
-static int aud_mode = 0;            /* 0 = тишина, 1 = синтезатор тона, 2 = WAV PCM поток, 3 = демо мелодия */
+/* Активный источник: тон/ноты, WAV PCM или потоковый PCM (эмуляторы) */
+static int aud_mode = 0;            /* 0 = тишина, 1 = тон, 2 = WAV PCM, 3 = демо, 4 = PCM ring stream */
 static u32 aud_tone_hz = 0, aud_tone_end = 0, aud_phase = 0;
 static u32 aud_demo_step = 0, aud_demo_next = 0;
+
+/* Кольцевой буфер потокового PCM реального времени (48 кГц, 16-бит моно, 16 КБ в .bigbss) */
+#define AUD_ST_CAP  8192u
+#define AUD_ST_MASK (AUD_ST_CAP - 1u)
+static s16 aud_st_ring[AUD_ST_CAP] XBSS;
+static u32 aud_st_rd = 0, aud_st_wr = 0, aud_st_last_ms = 0;
 
 /* Декодированный WAV PCM в media_buf */
 static u32 aud_wav_off = 0, aud_wav_bytes = 0, aud_wav_rate = 8000, aud_wav_ch = 1, aud_wav_bits = 8;
@@ -292,6 +298,7 @@ static void audio_hw_stop(void) {
 static void audio_stop(void) {
     aud_playing = 0; aud_paused = 0; aud_mode = 0; aud_tone_hz = 0;
     aud_wav_fp = 0;
+    aud_st_rd = 0; aud_st_wr = 0;
     audio_hw_stop();
 }
 
@@ -354,6 +361,12 @@ static void aud_fill_chunk(s16 *dst) {
         if (aud_playing && !aud_paused) {
             if (aud_mode == 1 || aud_mode == 3) s = aud_sample_synth(aud_tone_hz);
             else if (aud_mode == 2) s = aud_sample_wav();
+            else if (aud_mode == 4) {
+                if (aud_st_rd != aud_st_wr) {
+                    s = aud_st_ring[aud_st_rd];
+                    aud_st_rd = (aud_st_rd + 1u) & AUD_ST_MASK;
+                }
+            }
         }
         s = (s * vol) / 100;
         if (s > 32767) s = 32767;
@@ -370,6 +383,10 @@ static void audio_pump(void) {
     }
     u32 t = now_ms();
     if (aud_mode == 1 && (int)(t - aud_tone_end) >= 0) {
+        audio_stop();
+        return;
+    }
+    if (aud_mode == 4 && aud_st_rd == aud_st_wr && (int)(t - aud_st_last_ms) > 400) {
         audio_stop();
         return;
     }
@@ -684,6 +701,35 @@ static void cva_start_audio(const u8 *d, const struct cva_info *ci, int loop) {
     aud_wav_dur_ms = (u32)(((u64)ci->pcm_len * 1000u) / (u32)ci->aud_rate);
     aud_mode = 2; aud_playing = 1; aud_paused = 0; aud_loop = loop ? 1 : 0;
     audio_pump();
+}
+
+static int audio_stream_queued(void) {
+    return (int)((aud_st_wr - aud_st_rd) & AUD_ST_MASK);
+}
+
+static int audio_stream_push(const short *pcm, int frames, int rate) {
+    if (!pcm || frames <= 0) return 0;
+    if (rate < 4000 || rate > 96000) rate = AUD_RATE;
+    if (aud_mode != 4) { aud_st_rd = 0; aud_st_wr = 0; }
+    u64 step = ((u64)(u32)rate << 16) / (u64)AUD_RATE;
+    if (!step) step = 1;
+    u64 limit = (u64)(u32)frames << 16;
+    u64 fp = 0;
+    int pushed = 0;
+    while (fp < limit) {
+        u32 next_wr = (aud_st_wr + 1u) & AUD_ST_MASK;
+        if (next_wr == aud_st_rd) break;
+        aud_st_ring[aud_st_wr] = (s16)pcm[fp >> 16];
+        aud_st_wr = next_wr;
+        fp += step;
+        pushed++;
+    }
+    aud_mode = 4;
+    aud_playing = 1;
+    aud_paused = 0;
+    aud_st_last_ms = now_ms();
+    audio_pump();
+    return pushed;
 }
 
 #endif

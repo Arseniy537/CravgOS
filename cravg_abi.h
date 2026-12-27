@@ -24,7 +24,7 @@ typedef int64_t  cravg_i64;
 extern "C" {
 #endif
 
-#define CRAVG_ABI_VERSION 1u
+#define CRAVG_ABI_VERSION 2u
 
 enum {
     CRAVG_MODE_CLI = 0,
@@ -140,6 +140,19 @@ struct cravg_api {
     int  (*kbd_layout)(int mode); /* -1=get (0=EN, 1=RU), 0=EN, 1=RU, 2=toggle */
     int  (*wm_launch)(const char *cmd);
     void (*audio_status)(int *playing, cravg_u32 *pos_ms, cravg_u32 *dur_ms, int *vol);
+
+    /* v0.15.0 (ABI v2): таймер мкс, матрица нажатых клавиш, потоковое PCM-аудио, система приложений, EN/RU локаль */
+    cravg_u64 (*now_us)(void);
+    int  (*key_down)(int scancode); /* 1 если PS/2 Set-1 scancode (0..127) сейчас удерживается */
+    int  (*audio_stream_push)(const short *pcm, int frames, int rate);
+    int  (*audio_stream_queued)(void);
+    void (*notify)(const char *msg);
+    int  (*open_file)(const char *path);
+    const char *(*locale_get)(void);
+    int  (*locale_set)(const char *lang);
+    int  (*apps_list)(char *out_buf, int max_bytes);
+    int  (*pkg_install)(const char *name);
+    int  (*pkg_remove)(const char *name);
 };
 
 typedef int (*cravg_entry_fn)(const struct cravg_api *api, int mode, const char *args, struct cravg_app_desc *out_desc);

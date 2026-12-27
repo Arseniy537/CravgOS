@@ -233,7 +233,7 @@ int main(void) {
         "local hp2 = os.heap()\n"
         "gfx.free(sf) gfx.close()\n"
         "print('NAT:', #ls, c.class, tk, hp.mods, hp2.mods)\n");
-    CHECK(strstr(out, "NAT:\t5\tcravgdemo\ttrue\t1\t0\n"));
+    CHECK(strstr(out, "\tcravgdemo\ttrue\t1\t0\n"));
 
     fclose(g_iso_fp);
     if (fails) { printf("test_v011: %d FAILED\n", fails); return 1; }

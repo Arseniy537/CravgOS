@@ -111,10 +111,10 @@ function M.new(W, args)
 end
 return M
 
-@@ ct-exec 5981
+@@ ct-exec 6567
 --lua
 -- ct-exec - command routing for cravgterm (calls run_out from cravgterm.lua for os.exec allowlist)
-local GM = {fm = "cravgfm", edit = "cravgedit", paint = "cravgpaint", run = "cravgrun", bg = "cravgbg", web = "cravgnative /bin/liteweb.elf", browse = "cravgnative /bin/liteweb.elf", liteweb = "cravgnative /bin/liteweb.elf", browser = "cravgnative /bin/liteweb.elf", lw = "cravgnative /bin/liteweb.elf", oldweb = "cravgweb", view = "cravgnative /bin/cravgview.elf", cravgview = "cravgnative /bin/cravgview.elf", media = "cravgnative /bin/cravgmedia.elf", cravgmedia = "cravgnative /bin/cravgmedia.elf", play = "cravgnative /bin/cravgmedia.elf", vid = "cravgnative /bin/cravgmedia.elf", video = "cravgnative /bin/cravgmedia.elf", cravgplay = "cravgplay", conf = "cravgconf", settings = "cravgconf", task = "cravgtask", taskmgr = "cravgtask", cravgtask = "cravgtask", top = "cravgtask", installer = "cravginst", install = "cravginst", cravginst = "cravginst", native = "cravgnative", cravgnative = "cravgnative", demo = "cravgnative /bin/demo.elf", hello = "cravgnative /bin/hello.elf"}
+local GM = {fm = "cravgfm", edit = "cravgedit", paint = "cravgpaint", run = "cravgrun", bg = "cravgbg", web = "cravgnative /bin/liteweb.elf", browse = "cravgnative /bin/liteweb.elf", liteweb = "cravgnative /bin/liteweb.elf", browser = "cravgnative /bin/liteweb.elf", lw = "cravgnative /bin/liteweb.elf", oldweb = "cravgweb", view = "cravgnative /bin/cravgview.elf", cravgview = "cravgnative /bin/cravgview.elf", media = "cravgnative /bin/cravgmedia.elf", cravgmedia = "cravgnative /bin/cravgmedia.elf", play = "cravgnative /bin/cravgmedia.elf", vid = "cravgnative /bin/cravgmedia.elf", video = "cravgnative /bin/cravgmedia.elf", store = "cravgnative /bin/cravgstore.elf", cravgstore = "cravgnative /bin/cravgstore.elf", emu = "cravgnative /bin/cravgemu.elf", chip8 = "cravgnative /bin/cravgemu.elf", cravgemu = "cravgnative /bin/cravgemu.elf", wasm = "cravgnative /bin/cravgwasm.elf", cravgwasm = "cravgnative /bin/cravgwasm.elf", cravgplay = "cravgplay", conf = "cravgconf", settings = "cravgconf", task = "cravgtask", taskmgr = "cravgtask", cravgtask = "cravgtask", top = "cravgtask", installer = "cravginst", install = "cravginst", cravginst = "cravginst", native = "cravgnative", cravgnative = "cravgnative", demo = "cravgnative /bin/demo.elf", hello = "cravgnative /bin/hello.elf"}
 local TA = {luaide = 1, tetris = 1, calendar = 1, ["cwm-doc"] = 1, nim = 1, tower = 1, math = 1, dice = 1, fact = 1, bench = 1}
 local CO = {wm = 1, wmboot = 1, textboot = 1, reboot = 1, halt = 1, crashtest = 1, gui = 1, desktop = 1, gfx = 1}
 local CF = {termconf = "cravgterm.xml", config = "cravgterm.xml", fetchconf = "fetch.xml", webconf = "cravgweb.xml"}
@@ -143,9 +143,13 @@ return function(W, c, run_out, mod, line)
  elseif cmd == "whoami" then if not run_out("whoami") and not run_out("user") then c:print("user") end
  elseif cmd == "ver" then if not run_out("ver") then c:print("Cravgos " .. (CRAVGOS_VERSION or "0.10.0")) end
  elseif cmd == "help" then
-  c:print("builtins: clear cls exit quit whoami ver help lua shot poweroff reboot reconfig\ngui: web [url] view [img] media [f] fm edit paint task conf installer\nshell: hwinfo lspci lsblk fatls fatget fatput fastfetch perf ls cd cat ping curl stas")
+  c:print("builtins: clear cls exit quit whoami ver help lua shot poweroff reboot reconfig\ngui: store web [url] view [img] media [f] emu [rom] wasm [f] fm edit paint task conf\nshell: apps locale [en|ru] hwinfo lspci lsblk fatls fastfetch perf ls cd cat ping curl stas")
  elseif cmd == "shot" or cmd == "screenshot" then
   if W.act and W.act.Screenshot then W.act.Screenshot() c:print("screenshot saved to /home/shot_*.bmp") else c:print("unavailable") end
+ elseif cmd == "locale" or cmd == "lang" then
+  if not os.lang then c:print("unavailable")
+  elseif rest == "" then c:print("locale: " .. os.lang() .. " (usage: locale en | locale ru)")
+  else local nl = os.lang(rest) W.damage_all() c:print("locale: " .. nl) end
  elseif cmd == "poweroff" or cmd == "shutdown" then
   if os.poweroff then os.poweroff() else c:print("run from console") end
  elseif cmd == "reboot" then
