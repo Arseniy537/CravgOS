@@ -172,6 +172,18 @@ static void sdl_present_hw(struct r3_sdl_state *st) {
         const u32 *src = &st->fb[yy * w];
         for (int xx = 0; xx < cw; xx++) dst[xx] = src[xx];
     }
+    /* Рисуем лёгкий курсор поверх окна, чтобы в WM было видно кнопку [X] и прицел */
+    if (gx_mx >= wx - 2 && gx_mx < wx + cw + 2 && gx_my >= wy - 24 && gx_my < wy + ch + 2) {
+        static const char *const cur[10] = { "X","XX","X.X","X..X","X...X","X....X","X..XXX","X.X","XX","X" };
+        for (int cy = 0; cy < 10; cy++) {
+            for (int cx = 0; cur[cy][cx]; cx++) {
+                int px = gx_mx + cx, py = gx_my + cy;
+                if (px >= wx - 2 && px < wx + cw + 2 && py >= wy - 24 && py < wy + ch + 2 && px >= 0 && py >= 0 && px < gx_w && py < gx_h) {
+                    gx_s[0].px[py * gx_w + px] = (cur[cy][cx] == 'X') ? 0xFF000000u : 0xFFFFFFFFu;
+                }
+            }
+        }
+    }
     gx_flip(wx - 2, wy - 24, wx + cw + 2, wy + ch + 2);
     gx_target(prev_t);
 #endif

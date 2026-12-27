@@ -2979,14 +2979,14 @@ static int lua_exec(const char *cmdline, char *buf, int max) {
     char *a = tmp, *w = tok(&a);
     if (!w) return 0;
     const struct cinfo *c = cmd_find(w);
-    if (!c) return -1;
+    const char *cname = c ? c->name : w;
     int allowed = 0;
-    for (int i = 0; ok[i]; i++) if (streq(c->name, ok[i])) allowed = 1;
+    for (int i = 0; ok[i]; i++) if (streq(cname, ok[i])) allowed = 1;
     if (!allowed) return -1;
     char *sub = tok(&a);
-    if (streq(c->name, "wm") && !(sub && (streq(sub, "set") || streq(sub, "list")))) return -1;
-    if (streq(c->name, "stas") && sub && streq(sub, "run")) return -1;
-    if (streq(c->name, "fastfetch") && sub && streq(sub, "-a")) return -1;
+    if (streq(cname, "wm") && !(sub && (streq(sub, "set") || streq(sub, "list")))) return -1;
+    if (streq(cname, "stas") && sub && streq(sub, "run")) return -1;
+    if (streq(cname, "fastfetch") && sub && streq(sub, "-a")) return -1;
     if (max > 1 && cap_buf == 0) {
         cap_buf = buf; cap_n = 0; cap_max = max - 1;
         int ocx = cx, ocy = cy; u8 oc = color;
@@ -4428,7 +4428,12 @@ static void cmd_lxrun(char *args) {
     char err[96]; err[0] = 0;
     int rc = lx_exec_buf_argv(buf, sz, path, ac, av, err, (int)sizeof err);
     kfree(buf);
-    if (rc < -99 && err[0]) { puts("lxrun: "); puts(err); puts(" (vec="); putu((u32)(-100 - rc)); puts(")\n"); }
+    if (rc < -99 && err[0]) {
+        puts("lxrun: "); puts(err); puts(" (vec="); putu((u32)(-100 - rc));
+        puts(" rip=0x");
+        for (int sh = 60; sh >= 0; sh -= 4) putc("0123456789abcdef"[(guard_rip >> sh) & 15]);
+        puts(")\n");
+    }
     else if (rc < 0 && err[0]) { puts("lxrun: "); puts(err); putc('\n'); }
     else { puts("[lxrun exit code "); putu((u32)rc); puts("]\n"); }
 }

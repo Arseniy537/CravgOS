@@ -50,7 +50,7 @@ static void arp_add(u32 ip, const u8 *m) {
 static void arp_clear(void) { for (int i = 0; i < ARPN; i++) arp_ip[i] = 0; }
 
 static int eth_send(const u8 *dst, u16 type, const u8 *pl, int len) {
-    if (len > 1500) return -1;
+    if (!nic_tx || len > 1500) return -1;
     for (int i = 0; i < 6; i++) { txb[i] = dst[i]; txb[6 + i] = nmac[i]; }
     be16(txb + 12, type);
     for (int i = 0; i < len; i++) txb[14 + i] = pl[i];
@@ -619,6 +619,7 @@ static void ip_in(const u8 *smac, const u8 *p, int len) {
     }
 }
 static void net_poll(void) {
+    if (!nic_rx) return;
     for (int iter = 0; iter < 16; iter++) {
         int n = nic_rx(rxb, sizeof rxb);
         if (n < 14) break;
