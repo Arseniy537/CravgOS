@@ -48,6 +48,7 @@ function M.new(W, args)
  end
  local BTNS = {{"Copy", copy_buf}, {"Paste", paste_clip}, {"Conf", function() if fs.exists("/apps/cravgedit") then W.run("cravgedit /etc/cravgwm/cravgterm.xml") end end}}
  c:print("cravgterm: type help")
+ if args and U.trim(args) ~= "" then c.init_cmd = U.trim(args) end
  function c:resize(w, h)
   self.w, self.h = w, h
   if self.mode and mods["ct-games"] and mods["ct-games"].resize then mods["ct-games"].resize(self, w, h) end
@@ -78,6 +79,7 @@ function M.new(W, args)
   UI.draw_input(self.inp, 4 + #self.prompt * 8 * sc, y, w - 8 - #self.prompt * 8 * sc, self.fg, sc)
  end
  function c:tick()
+  if self.init_cmd then local ic = self.init_cmd self.init_cmd = nil self:exec(ic) return true end
   if self.tty then if self.tty.cur then local b = (os.ms() // 500) % 2 if b ~= self.blink then self.blink = b return true end end return false end
   if self.mode and mods["ct-games"] and (self.mode == "matrix" or self.mode == "snake") then return mods["ct-games"].tick(self) end
   local b = (os.ms() // 500) % 2 if b ~= self.blink then self.blink = b return true end

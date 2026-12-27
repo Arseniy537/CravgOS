@@ -317,15 +317,22 @@ static const struct capp_builtin CAPP_BUILTINS[] = {
 
 static int capp_is_installed_id(const char *id, const char *type, const char *exec) {
     if (capp_eq(type, "native") || capp_eq(type, "wasm")) {
-        /* Извлекаем путь бинарника после пробела */
+        /* Ищем любой аргумент-путь вида /bin/... в командной строке exec (например, "cravgnative /bin/..." или "cravgterm lxrun /bin/...") */
         const char *p = exec;
-        while (*p && *p != ' ') p++;
-        while (*p == ' ') p++;
-        if (p[0] == '/') {
-            if (fs_resolve(p) >= 0) return 1;
+        while (*p) {
+            while (*p == ' ') p++;
+            if (!*p) break;
+            if (p[0] == '/') {
+                char binp[96]; int bi = 0;
+                while (*p && *p != ' ' && bi < (int)sizeof binp - 1) binp[bi++] = *p++;
+                binp[bi] = 0;
+                if (fs_resolve(binp) >= 0) return 1;
 #ifdef CAPP_ISO_EXISTS
-            if (CAPP_ISO_EXISTS(p)) return 1;
+                if (CAPP_ISO_EXISTS(binp)) return 1;
 #endif
+            } else {
+                while (*p && *p != ' ') p++;
+            }
         }
         char mp[64]; int k = 0; mp[0] = 0;
         capp_apnd(mp, &k, (int)sizeof mp, "/apps/");

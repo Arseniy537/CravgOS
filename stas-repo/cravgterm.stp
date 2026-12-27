@@ -1,5 +1,5 @@
 --stas-bundle
-@@ cravgterm 5793
+@@ cravgterm 5959
 --lua
 --needs cravgwm
 --members ct-exec ct-games ct-stas ct-tty
@@ -51,6 +51,7 @@ function M.new(W, args)
  end
  local BTNS = {{"Copy", copy_buf}, {"Paste", paste_clip}, {"Conf", function() if fs.exists("/apps/cravgedit") then W.run("cravgedit /etc/cravgwm/cravgterm.xml") end end}}
  c:print("cravgterm: type help")
+ if args and U.trim(args) ~= "" then c.init_cmd = U.trim(args) end
  function c:resize(w, h)
   self.w, self.h = w, h
   if self.mode and mods["ct-games"] and mods["ct-games"].resize then mods["ct-games"].resize(self, w, h) end
@@ -81,6 +82,7 @@ function M.new(W, args)
   UI.draw_input(self.inp, 4 + #self.prompt * 8 * sc, y, w - 8 - #self.prompt * 8 * sc, self.fg, sc)
  end
  function c:tick()
+  if self.init_cmd then local ic = self.init_cmd self.init_cmd = nil self:exec(ic) return true end
   if self.tty then if self.tty.cur then local b = (os.ms() // 500) % 2 if b ~= self.blink then self.blink = b return true end end return false end
   if self.mode and mods["ct-games"] and (self.mode == "matrix" or self.mode == "snake") then return mods["ct-games"].tick(self) end
   local b = (os.ms() // 500) % 2 if b ~= self.blink then self.blink = b return true end
@@ -111,7 +113,7 @@ function M.new(W, args)
 end
 return M
 
-@@ ct-exec 6608
+@@ ct-exec 6787
 --lua
 -- ct-exec - command routing for cravgterm (calls run_out from cravgterm.lua for os.exec allowlist)
 local GM = {fm = "cravgfm", edit = "cravgedit", paint = "cravgpaint", run = "cravgrun", bg = "cravgbg", web = "cravgnative /bin/liteweb.elf", browse = "cravgnative /bin/liteweb.elf", liteweb = "cravgnative /bin/liteweb.elf", browser = "cravgnative /bin/liteweb.elf", lw = "cravgnative /bin/liteweb.elf", oldweb = "cravgweb", view = "cravgnative /bin/cravgview.elf", cravgview = "cravgnative /bin/cravgview.elf", media = "cravgnative /bin/cravgmedia.elf", cravgmedia = "cravgnative /bin/cravgmedia.elf", play = "cravgnative /bin/cravgmedia.elf", vid = "cravgnative /bin/cravgmedia.elf", video = "cravgnative /bin/cravgmedia.elf", store = "cravgnative /bin/cravgstore.elf", cravgstore = "cravgnative /bin/cravgstore.elf", emu = "cravgnative /bin/cravgemu.elf", chip8 = "cravgnative /bin/cravgemu.elf", cravgemu = "cravgnative /bin/cravgemu.elf", wasm = "cravgnative /bin/cravgwasm.elf", cravgwasm = "cravgnative /bin/cravgwasm.elf", cravgplay = "cravgplay", conf = "cravgconf", settings = "cravgconf", task = "cravgtask", taskmgr = "cravgtask", cravgtask = "cravgtask", top = "cravgtask", installer = "cravginst", install = "cravginst", cravginst = "cravginst", native = "cravgnative", cravgnative = "cravgnative", demo = "cravgnative /bin/demo.elf", hello = "cravgnative /bin/hello.elf"}
@@ -187,9 +189,10 @@ return function(W, c, run_out, mod, line)
   if W.apps[cmd] ~= nil or (is_lua and src:find("M.new", 1, true) ~= nil) then W.run(line)
   elseif src ~= nil then local tm = mod("ct-tty") if tm then tm.run(W, c, ap, is_lua) else c:print("ct-tty missing") end
   elseif TA[cmd] then c:print(cmd .. " not installed (run: stas install " .. cmd .. ")")
-  elseif CO[cmd] then c:print(cmd .. ": run from text console (Ctrl+Alt+BackSpace exits WM)")
+  elseif CO[cmd] and not (cmd == "wm" and (rest:sub(1, 3) == "set" or rest == "list")) then c:print(cmd .. ": run from text console (Ctrl+Alt+BackSpace exits WM)")
   else
    local ok, e = run_out(line)
+   if cmd == "lxrun" or cmd == "winrun" then if W.damage_all then W.damage_all() else W.dirty = true end end
    if not ok then c:print(e and e:find("not allowed", 1, true) and ("unknown command: " .. cmd .. "  (try 'help')") or tostring(e)) end
   end
  end

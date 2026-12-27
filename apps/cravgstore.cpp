@@ -380,9 +380,9 @@ static void on_close(void *st) {
 extern "C" int cravg_main(const struct cravg_api *api, int mode, const char *args, struct cravg_app_desc *out) {
     (void)args;
     if (mode == CRAVG_MODE_CLI) {
-        char *buf = (char *)api->malloc(4096);
+        char *buf = (char *)api->malloc(8192);
         if (!buf) return -1;
-        int n = api->apps_list ? api->apps_list(buf, 4096) : 0;
+        int n = api->apps_list ? api->apps_list(buf, 8192) : 0;
         api->puts("=== CravgStore App Catalog ===\n");
         for (int i = 0; i < n; i++) api->putc(buf[i]);
         api->free(buf);

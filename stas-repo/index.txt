@@ -13,7 +13,7 @@ cravgpaint a16afe644676dc39681386b23bc5d7ee0f9a49d3613f709c8b68d1253a52a29c 1152
 cravgplay 98fdba82361f5b3a8ed72d9ba3059ca48d438537ca66180fae79b077ccce510b 8193 Audio/Video Player (AC'97, SB16, PIT WAV & CVA1)
 cravgrun 6dddc5c8677359989d7f76559ddc54d7f0fe1e61181fbd602b250dab5b5c06a8 4267 launcher in the style of rofi: drun, window, run modes. Config: /etc/cravgwm/cravgrun.xml
 cravgtask 4ee134a5c16a71f822726e2dff09958b1dc635709b5656aa55d157e751f750a1 17125 Task Manager, Performance & Freeze/Spike Tracer. Config: none
-cravgterm c80730b0a83d5e1f6ca64b823daf0f659116fb8956eb9882071b215b9c88a1c0 31844 terminal window: shell commands, interactive TTY apps, GUI launchers, clipboard. Config: cravgterm.xml
+cravgterm fadf671543771d2c14fd6dd027d1dec4da338a430a85fd88c49c1e3684d56544 32189 terminal window: shell commands, interactive TTY apps, GUI launchers, clipboard. Config: cravgterm.xml
 cravgweb 4bb397db5e866e59721f3510ca94b5e14fbcdbb1d9a4a8a612effe4b2cae7469 19675 GUI web browser (HTTP/HTTPS, local files, bookmarks). Config: /etc/cravgwm/cravgweb.xml
 cravgwm 3b321b62c61ec71ca2aedd684b6d6140f6d6ff5ebbefefc5a59e347b8223c149 73701 floating window manager in the style of Openbox (configuration: /etc/cravgwm/*.xml)
 cwm-doc 94ff80144ef2256f814c7575e6dd3548aad88eecee125bd0e8563fe17dd56d83 6021 reference for cravgwm config, apps, templates and telemetry (run in text console: cwm-doc)

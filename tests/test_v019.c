@@ -39,6 +39,9 @@ static int host_iso_read_sec(u32 lba, u8 *buf) {
 #include "../elf.h"
 #define RING3_NO_HW
 #include "../ring3.h"
+static int test_iso_exists(const char *p) { u32 l = 0, s = 0; int d = 0; return iso_present && iso_stat(p, &l, &s, &d) == 0 && !d; }
+#define CAPP_ISO_EXISTS test_iso_exists
+#include "../capp.h"
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
@@ -227,6 +230,10 @@ int main(void) {
         CHECK(strstr(buf, "W.cur_bg") != 0);
         free(buf);
     }
+
+    /* 7b. Проверка CravgStore: gl_ddnet и sdl2_game определяются как установленные (Open, не Install) */
+    CHECK(capp_is_installed_id("gl_ddnet", "native", "cravgterm lxrun /bin/gl_ddnet_demo") == 1);
+    CHECK(capp_is_installed_id("sdl2_game", "native", "cravgterm lxrun /bin/sdl2_game") == 1);
 
     fclose(g_iso_fp);
 

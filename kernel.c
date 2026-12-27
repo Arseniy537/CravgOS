@@ -275,7 +275,9 @@ static void mouse_byte(u8 b) {
     if (mpkt[0] & 0xC0) dx = dy = 0;
     int wheel = 0;
     if (mouse_wheel_mode) {
-        int z = (signed char)mpkt[3];
+        int z = (mouse_wheel_mode == 2)
+            ? ((mpkt[3] & 0x08) ? (int)(mpkt[3] | ~0x0F) : (int)(mpkt[3] & 0x0F))
+            : (signed char)mpkt[3];
         if (z >= -15 && z <= 15) wheel = z;              /* PS/2 IntelliMouse: -1 (0xFF) = вверх, +1 (0x01) = вниз */
     }
     mxa += dx; mya -= dy;
@@ -296,34 +298,61 @@ static void mouse_byte(u8 b) {
     if (wheel) m_wheel += wheel;                         /* текстовый UI: +1 вниз, -1 вверх */
     if (gx_ok) gx_mouse_feed(dx, -dy, -wheel, bt);       /* WM и ELF64: +1 вверх, -1 вниз */
 }
-static int kbc_wait_w(void) { for (u32 i = 0; i < 60000u; i++) if (!(inb(0x64) & 2)) return 1; return 0; }
-static int kbc_wait_r(void) { for (u32 i = 0; i < 60000u; i++) if (inb(0x64) & 1) return 1; return 0; }
+static int kbc_wait_w(void) { for (u32 i = 0; i < 100000u; i++) if (!(inb(0x64) & 2)) return 1; return 0; }
+static int kbc_wait_r(void) { for (u32 i = 0; i < 100000u; i++) if (inb(0x64) & 1) return 1; return 0; }
+static int mouse_read_aux(u8 *out) {
+    for (u32 i = 0; i < 120000u; i++) {
+        u8 st = inb(0x64);
+        if (st & 1) {
+            u8 v = inb(0x60);
+            if (st & 0x20) { if (out) *out = v; return 1; }
+        }
+    }
+    return 0;
+}
 static int mouse_write(u8 v) {
     if (!kbc_wait_w()) return 0;
     outb(0x64, 0xD4);
     if (!kbc_wait_w()) return 0;
     outb(0x60, v);
-    if (!kbc_wait_r()) return 0;
-    return inb(0x60) == 0xFA;
+    u8 ack = 0;
+    if (!mouse_read_aux(&ack)) return 0;
+    return ack == 0xFA;
 }
 static void mouse_init(void) {
-    for (int i = 0; i < 64 && (inb(0x64) & 1); i++) inb(0x60);
     if (!kbc_wait_w()) return;
+    outb(0x64, 0xAD);                                    /* временно отключить клавиатуру на время рукопожатия мыши */
+    for (int i = 0; i < 128 && (inb(0x64) & 1); i++) inb(0x60);
+    if (!kbc_wait_w()) { outb(0x64, 0xAE); return; }
     outb(0x64, 0xA8);                                    /* включить порт мыши */
-    if (!kbc_wait_w()) return;
+    if (!kbc_wait_w()) { outb(0x64, 0xAE); return; }
     outb(0x64, 0x20);
-    if (!kbc_wait_r()) return;
+    if (!kbc_wait_r()) { outb(0x64, 0xAE); return; }
     u8 cb = inb(0x60);
     cb |= 2; cb &= ~0x20;
-    if (!kbc_wait_w()) return;
+    if (!kbc_wait_w()) { outb(0x64, 0xAE); return; }
     outb(0x64, 0x60);
-    if (!kbc_wait_w()) return;
+    if (!kbc_wait_w()) { outb(0x64, 0xAE); return; }
     outb(0x60, cb);
-    mouse_write(0xF6);                                   /* настройки по умолчанию */
-    mouse_write(0xF3); mouse_write(200); mouse_write(0xF3); mouse_write(100); mouse_write(0xF3); mouse_write(80);
-    if (mouse_write(0xF2) && kbc_wait_r() && inb(0x60) == 3) mouse_wheel_mode = 1;   /* IntelliMouse: колесо */
+    mouse_write(0xF5);                                   /* остановить поток данных перед сбросом (важно после wmboot!) */
+    for (int i = 0; i < 64 && (inb(0x64) & 1); i++) inb(0x60);
+    mouse_write(0xF6);                                   /* настройки по умолчанию (100 Гц, сброс knock-состояния) */
+    mouse_wheel_mode = 0;
+    for (int tries = 0; tries < 2 && !mouse_wheel_mode; tries++) {
+        mouse_write(0xF3); mouse_write(200);
+        mouse_write(0xF3); mouse_write(100);
+        mouse_write(0xF3); mouse_write(80);
+        u8 id = 0;
+        if (mouse_write(0xF2) && mouse_read_aux(&id)) {
+            if (id == 3) mouse_wheel_mode = 1;           /* IntelliMouse: 4-байтовый пакет (8-bit Z) */
+            else if (id == 4) mouse_wheel_mode = 2;      /* IntelliMouse Explorer: 4-байтовый пакет (4-bit Z) */
+        }
+    }
     mouse_write(0xF3); mouse_write(200);                 /* 200 Гц для минимальной задержки отклика (5 мс) */
-    if (mouse_write(0xF4)) mouse_ok = 1;                 /* поток данных */
+    if (mouse_write(0xF4)) mouse_ok = 1;                 /* включить поток данных */
+    mpi = 0;
+    for (int i = 0; i < 32 && (inb(0x64) & 1); i++) inb(0x60);
+    if (kbc_wait_w()) outb(0x64, 0xAE);                  /* снова включить клавиатуру */
 }
 
 /* ---------- Клавиатура PS/2 (опрос) ---------- */
@@ -2942,7 +2971,8 @@ static void run(char *line);
 static int lua_exec(const char *cmdline, char *buf, int max) {
     static const char *const ok[] = { "echo", "time", "date", "uptime", "fastfetch", "free", "ver", "whoami", "exit", "clear", "calc", "cowsay", "ls", "cd", "pwd", "mkdir", "touch",
         "cat", "rm", "cp", "mv", "tree", "df", "save", "write", "append", "ifconfig", "dhcp", "ping", "nslookup", "arp", "netdiag", "dns", "lspci", "wifi",
-        "curl", "stas", "user", "hostname", "lang", "theme", "color", "help", "beep", "audioinfo", "lsblk", "mount", "umount", "gfxinfo", "perf", 0 };
+        "curl", "stas", "user", "hostname", "lang", "theme", "color", "help", "beep", "audioinfo", "lsblk", "mount", "umount", "gfxinfo", "perf",
+        "lxrun", "winrun", "hwinfo", "isols", "isocat", "fatls", "apps", "locale", "wm", 0 };
     char line[256], tmp[256]; int n = 0;
     while (cmdline[n] && n < 255) { line[n] = cmdline[n]; tmp[n] = cmdline[n]; n++; }
     line[n] = tmp[n] = 0;
@@ -2954,6 +2984,7 @@ static int lua_exec(const char *cmdline, char *buf, int max) {
     for (int i = 0; ok[i]; i++) if (streq(c->name, ok[i])) allowed = 1;
     if (!allowed) return -1;
     char *sub = tok(&a);
+    if (streq(c->name, "wm") && !(sub && (streq(sub, "set") || streq(sub, "list")))) return -1;
     if (streq(c->name, "stas") && sub && streq(sub, "run")) return -1;
     if (streq(c->name, "fastfetch") && sub && streq(sub, "-a")) return -1;
     if (max > 1 && cap_buf == 0) {

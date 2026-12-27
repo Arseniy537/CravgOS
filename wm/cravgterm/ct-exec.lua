@@ -73,9 +73,10 @@ return function(W, c, run_out, mod, line)
   if W.apps[cmd] ~= nil or (is_lua and src:find("M.new", 1, true) ~= nil) then W.run(line)
   elseif src ~= nil then local tm = mod("ct-tty") if tm then tm.run(W, c, ap, is_lua) else c:print("ct-tty missing") end
   elseif TA[cmd] then c:print(cmd .. " not installed (run: stas install " .. cmd .. ")")
-  elseif CO[cmd] then c:print(cmd .. ": run from text console (Ctrl+Alt+BackSpace exits WM)")
+  elseif CO[cmd] and not (cmd == "wm" and (rest:sub(1, 3) == "set" or rest == "list")) then c:print(cmd .. ": run from text console (Ctrl+Alt+BackSpace exits WM)")
   else
    local ok, e = run_out(line)
+   if cmd == "lxrun" or cmd == "winrun" then if W.damage_all then W.damage_all() else W.dirty = true end end
    if not ok then c:print(e and e:find("not allowed", 1, true) and ("unknown command: " .. cmd .. "  (try 'help')") or tostring(e)) end
   end
  end
