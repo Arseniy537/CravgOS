@@ -1,6 +1,9 @@
 /* http.h - HTTP/1.0 клиент поверх TCP из net.h: URL, редиректы, chunked. Чистый C. */
 #ifndef HTTP_H
 #define HTTP_H
+#ifndef XBSS
+#define XBSS
+#endif
 #include "version.h"
 #define HE_URL     -1
 #define HE_HTTPS   -2
@@ -613,7 +616,7 @@ static struct {
     int tx_len, tx_off, tx_inflight, tx_try;
     u32 tx_seq0, tx_t0;
     struct hres *res;
-} ha;
+} ha XBSS;
 
 #ifdef HTTP_TLS
 static int http_tls_send_nb(const u8 *d, int n) {

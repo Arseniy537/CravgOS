@@ -38,6 +38,20 @@ enum {
     SHIM_SDL_CLOSEAUDIO = 28,
     SHIM_SDL_GETMOUSESTATE = 29,
     SHIM_SDL_GETTICKS64 = 30,
+    SHIM_SDL_GETRELMOUSE = 31,
+    SHIM_SDL_SETRELMOUSE = 32,
+    SHIM_SDL_SHOWCURSOR = 33,
+    SHIM_SDL_GETWINSIZE = 34,
+    SHIM_SDL_GL_SETATTR = 35,
+    SHIM_SDL_GL_CREATECTX = 36,
+    SHIM_SDL_GL_MAKECUR = 37,
+    SHIM_SDL_GL_SWAPWIN = 38,
+    SHIM_SDL_GL_DELCTX = 39,
+    SHIM_SDL_GL_GETPROC = 40,
+    SHIM_SDL_GL_SETSWAPINT = 41,
+    SHIM_SDL_GL_GETDRAWSIZE = 42,
+    SHIM_SDL_GETDISPMODE = 43,
+    SHIM_SDL_GETVERSION = 44,
     SHIM_DLOPEN = 80,
     SHIM_DLSYM = 81,
     SHIM_DLCLOSE = 82,
@@ -45,6 +59,11 @@ enum {
 };
 
 #define SDL_MAX_TEX 16
+#define SDL_EVQ_CAP 32
+
+struct r3_sdl_ev {
+    u8 raw[56];
+};
 
 struct r3_sdl_tex {
     int used;
@@ -71,6 +90,10 @@ struct r3_sdl_state {
     u32 audio_queued_bytes;
     int quit_sent;
     int last_mx, last_my, last_mb;
+    int rel_mode, rel_dx, rel_dy;
+    int gl_swap_interval;
+    u32 ev_h, ev_t;
+    struct r3_sdl_ev evq[SDL_EVQ_CAP];
     struct r3_sdl_tex tex[SDL_MAX_TEX];
 };
 
@@ -171,8 +194,19 @@ static u32 sdl_map_key(int k) {
     return (u32)k;
 }
 
+/* Прототипы OpenGL шима (gl_shim.h) и динамического линкера (ring3.h) */
+static u32       r3_gl_lookup_id(const char *sym);
+static void      r3_gl_init(struct r3_gl_state *gl, int w, int h);
+static void      r3_gl_free(struct r3_gl_state *gl);
+static long long r3_gl_handle_shim(struct r3_proc *pr, u32 sid, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6, u64 rsp_va);
+static long long r3_dyn_dlopen(struct r3_proc *pr, const char *name);
+static u64       r3_dyn_dlsym(struct r3_proc *pr, long long handle, const char *sym);
+static u64       r3_dyn_resolve_sym(struct r3_proc *pr, const char *name);
+
 static u32 r3_shim_lookup_id(const char *sym) {
     if (!sym) return 0;
+    u32 gid = r3_gl_lookup_id(sym);
+    if (gid) return gid;
     if (r3_streq(sym, "SDL_Init") || r3_streq(sym, "SDL_InitSubSystem")) return SHIM_SDL_INIT;
     if (r3_streq(sym, "SDL_Quit") || r3_streq(sym, "SDL_QuitSubSystem")) return SHIM_SDL_QUIT;
     if (r3_streq(sym, "SDL_GetError"))           return SHIM_SDL_GETERROR;
@@ -182,6 +216,7 @@ static u32 r3_shim_lookup_id(const char *sym) {
     if (r3_streq(sym, "SDL_CreateWindow"))       return SHIM_SDL_CREATEWIN;
     if (r3_streq(sym, "SDL_DestroyWindow"))      return SHIM_SDL_DESTROYWIN;
     if (r3_streq(sym, "SDL_SetWindowTitle"))     return SHIM_SDL_SETWINTITLE;
+    if (r3_streq(sym, "SDL_GetWindowSize"))      return SHIM_SDL_GETWINSIZE;
     if (r3_streq(sym, "SDL_CreateRenderer"))     return SHIM_SDL_CREATEREN;
     if (r3_streq(sym, "SDL_DestroyRenderer"))    return SHIM_SDL_DESTROYREN;
     if (r3_streq(sym, "SDL_SetRenderDrawColor")) return SHIM_SDL_SETDRAWCOL;
@@ -203,6 +238,19 @@ static u32 r3_shim_lookup_id(const char *sym) {
     if (r3_streq(sym, "SDL_GetQueuedAudioSize")) return SHIM_SDL_GETQUEUEDAUDIO;
     if (r3_streq(sym, "SDL_CloseAudioDevice"))   return SHIM_SDL_CLOSEAUDIO;
     if (r3_streq(sym, "SDL_GetMouseState"))      return SHIM_SDL_GETMOUSESTATE;
+    if (r3_streq(sym, "SDL_GetRelativeMouseState")) return SHIM_SDL_GETRELMOUSE;
+    if (r3_streq(sym, "SDL_SetRelativeMouseMode"))  return SHIM_SDL_SETRELMOUSE;
+    if (r3_streq(sym, "SDL_ShowCursor"))         return SHIM_SDL_SHOWCURSOR;
+    if (r3_streq(sym, "SDL_GL_SetAttribute"))    return SHIM_SDL_GL_SETATTR;
+    if (r3_streq(sym, "SDL_GL_CreateContext"))   return SHIM_SDL_GL_CREATECTX;
+    if (r3_streq(sym, "SDL_GL_MakeCurrent"))     return SHIM_SDL_GL_MAKECUR;
+    if (r3_streq(sym, "SDL_GL_SwapWindow"))      return SHIM_SDL_GL_SWAPWIN;
+    if (r3_streq(sym, "SDL_GL_DeleteContext"))   return SHIM_SDL_GL_DELCTX;
+    if (r3_streq(sym, "SDL_GL_GetProcAddress"))  return SHIM_SDL_GL_GETPROC;
+    if (r3_streq(sym, "SDL_GL_SetSwapInterval")) return SHIM_SDL_GL_SETSWAPINT;
+    if (r3_streq(sym, "SDL_GL_GetDrawableSize")) return SHIM_SDL_GL_GETDRAWSIZE;
+    if (r3_streq(sym, "SDL_GetCurrentDisplayMode") || r3_streq(sym, "SDL_GetDesktopDisplayMode")) return SHIM_SDL_GETDISPMODE;
+    if (r3_streq(sym, "SDL_GetVersion"))         return SHIM_SDL_GETVERSION;
     if (r3_streq(sym, "dlopen"))                 return SHIM_DLOPEN;
     if (r3_streq(sym, "dlsym"))                  return SHIM_DLSYM;
     if (r3_streq(sym, "dlclose"))                return SHIM_DLCLOSE;
@@ -210,14 +258,102 @@ static u32 r3_shim_lookup_id(const char *sym) {
     return 0;
 }
 
-/* Прототипы динамического линкера (реализованы в ring3.h) */
-static long long r3_dyn_dlopen(struct r3_proc *pr, const char *name);
-static u64       r3_dyn_dlsym(struct r3_proc *pr, long long handle, const char *sym);
+static void sdl_ev_push(struct r3_sdl_state *st, const u8 ev[56]) {
+    if (!st || (st->ev_t - st->ev_h) >= SDL_EVQ_CAP) return;
+    struct r3_sdl_ev *slot = &st->evq[st->ev_t & (SDL_EVQ_CAP - 1u)];
+    for (int i = 0; i < 56; i++) slot->raw[i] = ev[i];
+    st->ev_t++;
+}
 
-static long long r3_handle_shim(struct r3_proc *pr, u32 sid, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6) {
-    (void)a6;
+/* Полный дренаж контроллера PS/2 (все накопившиеся байты клавиатуры и мыши за один вызов, без 4-кадрового лага!) */
+static void sdl_pump_hw(struct r3_sdl_state *st) {
+#ifndef RING3_NO_HW
+    if (!st) return;
+    u32 ts = (u32)(r3_now_ms_hw() - (u64)st->start_ms);
+    for (int guard = 0; guard < 256 && (inb(0x64) & 1); guard++) {
+        int k = key_poll();
+        if (k >= 0) {
+            u8 ev[56]; for (int i = 0; i < 56; i++) ev[i] = 0;
+            if (k == 27) {
+                *(u32 *)(ev + 0) = 0x100u; /* SDL_QUIT */
+            } else {
+                *(u32 *)(ev + 0) = 0x300u; /* SDL_KEYDOWN */
+                *(u32 *)(ev + 4) = ts;
+                *(u32 *)(ev + 8) = 1u;
+                ev[12] = 1;                /* SDL_PRESSED */
+                *(u32 *)(ev + 20) = sdl_map_key(k);
+            }
+            sdl_ev_push(st, ev);
+        }
+    }
+#ifdef GFX_H
+    if (gx_ok) {
+        int rx = gx_mx - st->win_x, ry = gx_my - st->win_y;
+        int cur_mb = gx_mb;
+        int diff = cur_mb ^ st->last_mb;
+        if ((cur_mb & 1) && !(st->last_mb & 1) &&
+            gx_mx >= st->win_x + st->win_w - 20 && gx_mx <= st->win_x + st->win_w &&
+            gx_my >= st->win_y - 22 && gx_my <= st->win_y) {
+            u8 ev[56]; for (int i = 0; i < 56; i++) ev[i] = 0;
+            *(u32 *)(ev + 0) = 0x100u; /* клик по [X] -> SDL_QUIT */
+            sdl_ev_push(st, ev);
+        }
+        if (rx != st->last_mx || ry != st->last_my) {
+            int dx = rx - st->last_mx, dy = ry - st->last_my;
+            st->last_mx = rx; st->last_my = ry;
+            st->rel_dx += dx; st->rel_dy += dy;
+            u8 ev[56]; for (int i = 0; i < 56; i++) ev[i] = 0;
+            *(u32 *)(ev + 0)  = 0x400u; /* SDL_MOUSEMOTION */
+            *(u32 *)(ev + 4)  = ts;
+            *(u32 *)(ev + 8)  = 1u;
+            *(u32 *)(ev + 16) = (u32)cur_mb;
+            *(int *)(ev + 20) = rx; *(int *)(ev + 24) = ry;
+            *(int *)(ev + 28) = dx; *(int *)(ev + 32) = dy;
+            sdl_ev_push(st, ev);
+        }
+        if (diff) {
+            for (int b = 0; b < 3; b++) {
+                if (!(diff & (1 << b))) continue;
+                int down = (cur_mb & (1 << b)) ? 1 : 0;
+                u8 ev[56]; for (int i = 0; i < 56; i++) ev[i] = 0;
+                *(u32 *)(ev + 0) = down ? 0x401u : 0x402u; /* SDL_MOUSEBUTTONDOWN / UP */
+                *(u32 *)(ev + 4) = ts;
+                *(u32 *)(ev + 8) = 1u;
+                ev[16] = (u8)(b == 0 ? 1 : (b == 1 ? 3 : 2)); /* SDL_BUTTON_LEFT=1, MIDDLE=2, RIGHT=3 */
+                ev[17] = (u8)down;
+                ev[18] = 1;
+                *(int *)(ev + 20) = rx; *(int *)(ev + 24) = ry;
+                sdl_ev_push(st, ev);
+            }
+            st->last_mb = cur_mb;
+        }
+        if (gx_wheel != 0) {
+            int wh = gx_wheel; gx_wheel = 0;
+            u8 ev[56]; for (int i = 0; i < 56; i++) ev[i] = 0;
+            *(u32 *)(ev + 0)  = 0x403u; /* SDL_MOUSEWHEEL */
+            *(u32 *)(ev + 4)  = ts;
+            *(u32 *)(ev + 8)  = 1u;
+            *(int *)(ev + 16) = 0;
+            *(int *)(ev + 20) = wh;
+            sdl_ev_push(st, ev);
+        }
+    }
+#endif
+#else
+    (void)st;
+#endif
+}
+
+static long long r3_handle_shim(struct r3_proc *pr, u32 sid, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6, u64 rsp_va) {
     struct r3_sdl_state *st = pr->sdl;
     if (!st) return -1;
+    if (sid >= 100u) {
+#ifndef RING3_NO_HW
+        r3_fxsave(r3_shim_fx); /* захватываем XMM0..XMM7 (float/double аргументы OpenGL) */
+#endif
+        return r3_gl_handle_shim(pr, sid, a1, a2, a3, a4, a5, a6, rsp_va);
+    }
+    (void)a6; (void)rsp_va;
 
     switch (sid) {
         case SHIM_DLOPEN: {
@@ -252,6 +388,7 @@ static long long r3_handle_shim(struct r3_proc *pr, u32 sid, u64 a1, u64 a2, u64
 #ifndef RING3_NO_HW
             u64 dl = r3_now_ms_hw() + a1;
             while (r3_now_ms_hw() < dl) {
+                sdl_pump_hw(st);
 #ifdef AUDIO_H
                 audio_pump();
 #endif
@@ -412,56 +549,73 @@ static long long r3_handle_shim(struct r3_proc *pr, u32 sid, u64 a1, u64 a2, u64
         }
         case SHIM_SDL_POLLEVENT: {
             if (!a1) return 0;
-#ifndef RING3_NO_HW
-            u8 ev[56]; for (int i = 0; i < 56; i++) ev[i] = 0;
-            /* Опрашиваем клавиатуру */
-            int k = key_poll();
-            if (k >= 0) {
-                if (k == 27) { /* Esc -> SDL_QUIT + SDL_KEYDOWN */
-                    *(u32 *)(ev + 0) = 0x100u; /* SDL_QUIT */
-                    r3_copy_to_user(pr, a1, ev, 56);
-                    return 1;
-                }
-                *(u32 *)(ev + 0)  = 0x300u; /* SDL_KEYDOWN */
-                *(u32 *)(ev + 4)  = (u32)(r3_now_ms_hw() - (u64)st->start_ms);
-                *(u32 *)(ev + 8)  = 1u;
-                ev[12] = 1; /* SDL_PRESSED */
-                *(u32 *)(ev + 20) = sdl_map_key(k); /* keysym.sym */
-                r3_copy_to_user(pr, a1, ev, 56);
-                return 1;
-            }
-#ifdef GFX_H
-            if (gx_ok) {
-                int rx = gx_mx - st->win_x, ry = gx_my - st->win_y;
-                if ((gx_mb & 1) && !(st->last_mb & 1) &&
-                    gx_mx >= st->win_x + st->win_w - 20 && gx_mx <= st->win_x + st->win_w &&
-                    gx_my >= st->win_y - 22 && gx_my <= st->win_y) {
-                    st->last_mb = gx_mb;
-                    *(u32 *)(ev + 0) = 0x100u; /* клик по [X] -> SDL_QUIT */
-                    r3_copy_to_user(pr, a1, ev, 56);
-                    return 1;
-                }
-                if (rx != st->last_mx || ry != st->last_my) {
-                    int dx = rx - st->last_mx, dy = ry - st->last_my;
-                    st->last_mx = rx; st->last_my = ry;
-                    *(u32 *)(ev + 0) = 0x400u; /* SDL_MOUSEMOTION */
-                    *(u32 *)(ev + 16) = (u32)gx_mb;
-                    *(int *)(ev + 20) = rx; *(int *)(ev + 24) = ry;
-                    *(int *)(ev + 28) = dx; *(int *)(ev + 32) = dy;
-                    r3_copy_to_user(pr, a1, ev, 56);
-                    return 1;
-                }
-                st->last_mb = gx_mb;
-            }
-#endif
-#endif
-            return 0;
+            sdl_pump_hw(st);
+            if (st->ev_h == st->ev_t) return 0;
+            struct r3_sdl_ev *ev = &st->evq[st->ev_h & (SDL_EVQ_CAP - 1u)];
+            st->ev_h++;
+            r3_copy_to_user(pr, a1, ev->raw, 56);
+            return 1;
         }
         case SHIM_SDL_GETMOUSESTATE: {
+            sdl_pump_hw(st);
             int rx = st->last_mx, ry = st->last_my;
             if (a1) r3_copy_to_user(pr, a1, &rx, 4);
             if (a2) r3_copy_to_user(pr, a2, &ry, 4);
             return st->last_mb;
+        }
+        case SHIM_SDL_GETRELMOUSE: {
+            sdl_pump_hw(st);
+            int dx = st->rel_dx, dy = st->rel_dy;
+            st->rel_dx = 0; st->rel_dy = 0;
+            if (a1) r3_copy_to_user(pr, a1, &dx, 4);
+            if (a2) r3_copy_to_user(pr, a2, &dy, 4);
+            return st->last_mb;
+        }
+        case SHIM_SDL_SETRELMOUSE:
+            st->rel_mode = (int)a1;
+            return 0;
+        case SHIM_SDL_SHOWCURSOR:
+            return 1;
+        case SHIM_SDL_GETWINSIZE:
+        case SHIM_SDL_GL_GETDRAWSIZE:
+            if (a2) r3_copy_to_user(pr, a2, &st->win_w, 4);
+            if (a3) r3_copy_to_user(pr, a3, &st->win_h, 4);
+            return 0;
+        case SHIM_SDL_GL_SETATTR:
+            return 0;
+        case SHIM_SDL_GL_CREATECTX:
+            if (!st->win_open || !pr->gl) return 0;
+            r3_gl_init(pr->gl, st->win_w, st->win_h);
+            return 0x5D300001LL;
+        case SHIM_SDL_GL_MAKECUR:
+            return 0;
+        case SHIM_SDL_GL_SWAPWIN:
+            sdl_present_hw(st);
+            return 0;
+        case SHIM_SDL_GL_DELCTX:
+            if (pr->gl) r3_gl_free(pr->gl);
+            return 0;
+        case SHIM_SDL_GL_GETPROC: {
+            char nm[128];
+            if (!a1 || r3_copy_str_from_user(pr, nm, sizeof nm, a1) < 0) return 0;
+            return (long long)r3_dyn_resolve_sym(pr, nm);
+        }
+        case SHIM_SDL_GL_SETSWAPINT:
+            st->gl_swap_interval = (int)a1;
+            return 0;
+        case SHIM_SDL_GETDISPMODE: {
+            if (!a2) return -1;
+            u32 dm[6] = { 0x16362004u, 1024u, 768u, 60u, 0u, 0u };
+#if defined(GFX_H) && !defined(RING3_NO_HW)
+            if (gx_ok) { dm[1] = (u32)gx_w; dm[2] = (u32)gx_h; }
+#endif
+            r3_copy_to_user(pr, a2, dm, sizeof dm);
+            return 0;
+        }
+        case SHIM_SDL_GETVERSION: {
+            u8 v[3] = { 2, 28, 5 };
+            if (a1) r3_copy_to_user(pr, a1, v, 3);
+            return 0;
         }
         case SHIM_SDL_OPENAUDIO: {
             /* desired = SDL_AudioSpec* at a3: offset 0 = int freq, offset 4 = u16 format, offset 6 = u8 channels */

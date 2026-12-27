@@ -841,7 +841,7 @@ static void stas_remove(const char *name) {
 /* ---------- Интерпретатор скриптов ---------- */
 static int stas_v[26];
 static char stas_src[FS_FSZ + 1] XBSS;
-static char *stas_ln[STAS_MAXL];
+static char *stas_ln[STAS_MAXL] XBSS;
 static int stas_nl;
 
 static int stas_load(int idx) {

@@ -25,7 +25,7 @@ static u8  pg_len[PG_MAXL] XBSS;
 static u8  pg_im[PG_MAXL] XBSS;                          /* 1 - строка занята картинкой (атрибуты не меняются темой) */
 #define IMG_MAX 6
 #define IMG_ROWS 12
-static char img_src[IMG_MAX][LK_LEN], img_alt[IMG_MAX][40];
+static char img_src[IMG_MAX][LK_LEN] XBSS, img_alt[IMG_MAX][40] XBSS;
 static int img_line[IMG_MAX], img_cnt;
 static u16 img_lk[IMG_MAX];
 static char lk_url[PG_MAXLK][LK_LEN] XBSS;

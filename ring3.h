@@ -24,9 +24,10 @@
 #define R3_PIE_BASE    0x0000555555554000ULL
 #define R3_MMAP_BASE   0x00007F0000000000ULL
 #define R3_MMAP_LIMIT  0x00007F7FFFFFFFFFULL
-#define R3_SO_BASE     0x00007F8000000000ULL
-#define R3_SHIM_BASE   0x00007FE000000000ULL
-#define R3_STACK_TOP   0x00007FFFFFF00000ULL
+#define R3_SO_BASE       0x00007F8000000000ULL
+#define R3_SHIM_BASE     0x00007FE000000000ULL
+#define R3_SHIM_STR_BASE (R3_SHIM_BASE + 0x4000ULL)
+#define R3_STACK_TOP     0x00007FFFFFF00000ULL
 #define R3_STACK_PAGES 16u
 #define R3_BRK_BASE    0x00600000ULL
 #define R3_BRK_MAX_OFF 0x10000000ULL  /* до 256 МиБ на brk */
@@ -46,6 +47,7 @@
 #define LX_DT_STRSZ     10
 #define LX_DT_SYMENT    11
 #define LX_DT_JMPREL    23
+#define LX_DT_GNU_HASH  0x6ffffef5LL
 #define LX_R_X86_64_64        1u
 #define LX_R_X86_64_GLOB_DAT  6u
 #define LX_R_X86_64_JUMP_SLOT 7u
@@ -70,6 +72,7 @@ struct r3_so {
     u32 nsyms;
 };
 struct r3_sdl_state;
+struct r3_gl_state;
 #define R3_UDP_QCAP    16
 #define R3_UDP_PKTMAX  1472
 #define R3_PIPE_SZ     4096
@@ -292,6 +295,7 @@ struct r3_proc {
     struct r3_pipe   *pipes;   /* [R3_MAX_PIPES] */
     struct r3_so     *sos;     /* [R3_MAX_SO] */
     struct r3_sdl_state *sdl;  /* SDL2 shim state */
+    struct r3_gl_state  *gl;   /* OpenGL software rasterizer state */
 };
 
 static struct r3_proc r3_cur XBSS;
@@ -429,6 +433,8 @@ static int r3_va_ok(u64 addr, u64 len) {
 
 static void r3_sdl_free(struct r3_sdl_state *st);
 static u64  r3_sdl_state_sizeof(void);
+static void r3_gl_free(struct r3_gl_state *gl);
+static u64  r3_gl_state_sizeof(void);
 
 /* Динамический 4-уровневый VMM: PML4 -> PDPT -> PD -> PT -> 4KB Page */
 static int r3_vmm_create(struct r3_proc *pr) {
@@ -443,7 +449,8 @@ static int r3_vmm_create(struct r3_proc *pr) {
     pr->pipes   = (struct r3_pipe *)kcalloc(R3_MAX_PIPES, sizeof(struct r3_pipe));
     pr->sos     = (struct r3_so *)kcalloc(R3_MAX_SO, sizeof(struct r3_so));
     pr->sdl     = (struct r3_sdl_state *)kcalloc(1, r3_sdl_state_sizeof());
-    if (!pr->pml4 || !pr->pdpt || !pr->pd0 || !pt4 || !pr->threads || !pr->fds || !pr->socks || !pr->pipes || !pr->sos || !pr->sdl) {
+    pr->gl      = (struct r3_gl_state *)kcalloc(1, r3_gl_state_sizeof());
+    if (!pr->pml4 || !pr->pdpt || !pr->pd0 || !pt4 || !pr->threads || !pr->fds || !pr->socks || !pr->pipes || !pr->sos || !pr->sdl || !pr->gl) {
         if (pt4) kfree_aligned(pt4);
         if (pr->pd0) kfree_aligned(pr->pd0);
         if (pr->pdpt) kfree_aligned(pr->pdpt);
@@ -454,6 +461,7 @@ static int r3_vmm_create(struct r3_proc *pr) {
         if (pr->pipes) kfree(pr->pipes);
         if (pr->sos) kfree(pr->sos);
         if (pr->sdl) kfree(pr->sdl);
+        if (pr->gl) kfree(pr->gl);
         for (unsigned i = 0; i < sizeof(*pr); i++) ((u8 *)pr)[i] = 0;
         return -1;
     }
@@ -652,6 +660,7 @@ static void r3_vmm_destroy(struct r3_proc *pr) {
         }
         kfree_aligned(pr->pml4);
     }
+    if (pr->gl)      { r3_gl_free(pr->gl); kfree(pr->gl); }
     if (pr->sdl)     { r3_sdl_free(pr->sdl); kfree(pr->sdl); }
     if (pr->sos)     kfree(pr->sos);
     if (pr->threads) kfree(pr->threads);
@@ -661,8 +670,11 @@ static void r3_vmm_destroy(struct r3_proc *pr) {
     for (unsigned i = 0; i < sizeof(*pr); i++) ((u8 *)pr)[i] = 0;
 }
 
+static u8 r3_shim_fx[512] __attribute__((aligned(16))) XBSS;
 #include "sdl2_shim.h"
+#include "gl_shim.h"
 static u64 r3_sdl_state_sizeof(void) { return sizeof(struct r3_sdl_state); }
+static u64 r3_gl_state_sizeof(void)  { return sizeof(struct r3_gl_state); }
 
 /* ---------- Динамический загрузчик ELF64 (.so, DT_NEEDED, PLT/GOT, dlopen/dlsym) ---------- */
 static int r3_substr(const char *hay, const char *ndl) {
@@ -676,9 +688,9 @@ static int r3_substr(const char *hay, const char *ndl) {
     return 0;
 }
 
-/* Генерирует 16-байтный трамплин в пользовательской странице R3_SHIM_BASE для вызова shim_id из Ring 3 */
+/* Генерирует 16-байтный трамплин в пользовательских страницах R3_SHIM_BASE для вызова shim_id из Ring 3 (до 512 слотов) */
 static u64 r3_shim_trampoline(struct r3_proc *pr, u32 sid) {
-    if (!pr || sid == 0 || sid >= 128u) return 0;
+    if (!pr || sid == 0 || sid >= 512u) return 0;
     u64 va = R3_SHIM_BASE + (u64)sid * 32ULL;
     u64 imm = ((u64)sid << 32) | (u64)LX_SYS_SHIM;
     u8 stub[16] = {
@@ -763,9 +775,10 @@ static long long r3_dyn_dlopen(struct r3_proc *pr, const char *name) {
     for (int i = 0; i < R3_MAX_SO; i++) if (!pr->sos[i].used) { slot = i; break; }
     if (slot < 0) return 0;
 
-    /* Виртуальные системные библиотеки (SDL2 / libdl / libc / libpthread / libm) */
-    if (r3_substr(name, "libSDL2") || r3_substr(name, "libdl") ||
-        r3_substr(name, "libc.so") || r3_substr(name, "libpthread") || r3_substr(name, "libm.so")) {
+    /* Виртуальные системные библиотеки (SDL2 / OpenGL / libdl / libc / libpthread / libm / ld-linux) */
+    if (r3_substr(name, "libSDL2") || r3_substr(name, "libGL") || r3_substr(name, "libEGL") ||
+        r3_substr(name, "libGLES") || r3_substr(name, "libdl") || r3_substr(name, "libc.so") ||
+        r3_substr(name, "libpthread") || r3_substr(name, "libm.so") || r3_substr(name, "ld-linux")) {
         pr->sos[slot].used = 1;
         pr->sos[slot].is_virtual = 1;
         r3_scpy(pr->sos[slot].name, sizeof pr->sos[slot].name, name);
@@ -800,9 +813,9 @@ static long long r3_dyn_dlopen(struct r3_proc *pr, const char *name) {
     so->used = 1; so->is_virtual = 0; so->base = base;
     r3_scpy(so->name, sizeof so->name, name);
 
-    /* Извлекаем DT_SYMTAB / DT_STRTAB / DT_HASH для экспорта символов */
+    /* Извлекаем DT_SYMTAB / DT_STRTAB / DT_HASH / DT_GNU_HASH для экспорта символов */
     if (dyn_va && dyn_sz >= 16) {
-        u64 sym_v = 0, str_v = 0, hash_v = 0;
+        u64 sym_v = 0, str_v = 0, hash_v = 0, gnu_hash_v = 0;
         for (u64 p = 0; p + 16 <= dyn_sz; p += 16) {
             struct elf64_dyn d;
             if (r3_copy_from_user(pr, &d, dyn_va + p, 16) < 0 || d.d_tag == DT_NULL) break;
@@ -810,6 +823,7 @@ static long long r3_dyn_dlopen(struct r3_proc *pr, const char *name) {
             else if (d.d_tag == LX_DT_STRTAB) str_v = d.d_val;
             else if (d.d_tag == LX_DT_STRSZ) so->strsz = d.d_val;
             else if (d.d_tag == LX_DT_HASH) hash_v = d.d_val;
+            else if (d.d_tag == LX_DT_GNU_HASH) gnu_hash_v = d.d_val;
         }
         if (sym_v) so->symtab_va = (sym_v >= base) ? sym_v : (base + sym_v);
         if (str_v) so->strtab_va = (str_v >= base) ? str_v : (base + str_v);
@@ -817,6 +831,27 @@ static long long r3_dyn_dlopen(struct r3_proc *pr, const char *name) {
             u64 hva = (hash_v >= base) ? hash_v : (base + hash_v);
             u32 hhdr[2] = {0, 0};
             if (r3_copy_from_user(pr, hhdr, hva, 8) == 0) so->nsyms = hhdr[1];
+        } else if (gnu_hash_v) {
+            u64 gva = (gnu_hash_v >= base) ? gnu_hash_v : (base + gnu_hash_v);
+            u32 gh[4] = {0, 0, 0, 0};
+            if (r3_copy_from_user(pr, gh, gva, 16) == 0 && gh[0] > 0 && gh[0] <= 4096u && gh[2] <= 4096u) {
+                u64 bva = gva + 16ULL + (u64)gh[2] * 8ULL;
+                u64 cva = bva + (u64)gh[0] * 4ULL;
+                u32 max_s = gh[1];
+                for (u32 bi = 0; bi < gh[0]; bi++) {
+                    u32 bv = 0;
+                    if (r3_copy_from_user(pr, &bv, bva + (u64)bi * 4ULL, 4) == 0 && bv > max_s) max_s = bv;
+                }
+                if (max_s >= gh[1]) {
+                    for (u32 guard = 0; guard < 4096u; guard++) {
+                        u32 ch = 1;
+                        if (r3_copy_from_user(pr, &ch, cva + (u64)(max_s - gh[1]) * 4ULL, 4) < 0) break;
+                        max_s++;
+                        if (ch & 1u) break;
+                    }
+                }
+                so->nsyms = max_s;
+            }
         } else if (so->strtab_va > so->symtab_va) {
             so->nsyms = (u32)((so->strtab_va - so->symtab_va) / 24ULL);
         }
@@ -1398,7 +1433,7 @@ static void r3_dispatch_frame(struct r3_proc *pr, struct r3_trap_frame *f) {
     struct r3_thread *cur = &pr->threads[pr->cur_thr];
     pr->syscalls_cnt++;
     if ((u32)num == LX_SYS_SHIM) {
-        f->rax = (u64)r3_handle_shim(pr, (u32)(num >> 32), a1, a2, a3, a4, a5, a6);
+        f->rax = (u64)r3_handle_shim(pr, (u32)(num >> 32), a1, a2, a3, a4, a5, a6, f->rsp);
         return;
     }
     long long ret = -LX_ENOSYS;

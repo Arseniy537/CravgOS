@@ -297,6 +297,8 @@ static const struct capp_builtin CAPP_BUILTINS[] = {
      "Infinite 2D zoomable canvas Window Manager",         "Оконный менеджер бесконечного холста с зумом"},
     {"sdl2_game",  "SDL2 Breakout",  "SDL2 Арканоид",  "Games",    "native", "cravgterm lxrun /bin/sdl2_game",  "",
      "Dynamic Linux ELF64 game (libSDL2 + .so)",           "Динамическая Linux ELF64 игра (libSDL2 + .so)"},
+    {"gl_ddnet",   "DDNet GL Demo",  "DDNet GL Демо",  "Games",    "native", "cravgterm lxrun /bin/gl_ddnet_demo", "",
+     "OpenGL 2D DDNet-style demo (libGL.so.1 + SDL2)",     "OpenGL 2D демо в стиле DDNet (libGL.so.1 + SDL2)"},
     {"kvak",       "Kvak Game",      "Игра Квак",      "Games",    "lua",    "kvak",                            "",
      "Frog platformer on the GLYPHE engine",               "Платформер-лягушка на движке GLYPHE"},
     {"nightshift", "Nightshift",     "Ночная смена",   "Games",    "lua",    "nightshift",                      "",

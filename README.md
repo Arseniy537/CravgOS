@@ -1,16 +1,26 @@
-# Cravgos (CravOS) v0.18.0 (x86_64)
+# Cravgos (CravOS) v0.19.0 (x86_64)
 
 **Cravgos** — учебная автономная 64-битная операционная система (**x86_64 / AMD64 Long Mode**), написанная на freestanding Си/C++ и ассемблере без использования стандартной библиотеки (`libc`).
 
-ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), занимает всего **~3.7 МиБ ОЗУ в фоне**, открывает **инсталлер на самом первом запуске** с выбором оконного менеджера (**`cravgwm`** или бесконечный холст **`cravgcanvas`** с зумом и мини-картой), поддерживает реальное железо (**Intel HDA/AC'97/SB16**, **e1000/e1000e/RTL8139/RTL8168-8169/VirtIO-Net**, **SATA AHCI**, **FAT32**, **ACPI `poweroff`/reboot**), **вытесняющую многопоточность Ring 3 (`PIT IRQ0`, `clone`/`futex`) + 4-уровневый VMM (`mmap`) + динамический загрузчик Linux `.so` (`DT_NEEDED`, `dlopen`/`dlsym`) + `libSDL2` shim**, защиту от падений (`CrashGuard`), запуск **Linux x86_64 ELF64 (`lxrun`)** и **Windows PE32+ `.exe` (`winrun`)**, единую систему приложений (`CravgStore`, **WebAssembly**, **CHIP-8**), игры **Kvak / Nightshift / Blockfire / SDL2 Breakout**, локализацию **EN / RU** и браузер **`liteweb.elf`**.
+ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), занимает всего **~3.7 МиБ ОЗУ в фоне**, открывает **инсталлер на самом первом запуске** с выбором оконного менеджера (**`cravgwm`** или бесконечный холст **`cravgcanvas`** с зумом, мини-картой и мгновенным откликом мыши `200` Гц), поддерживает реальное железо (**Intel HDA/AC'97/SB16**, **e1000/e1000e/RTL8139/RTL8168-8169/VirtIO-Net**, **SATA AHCI**, **FAT32**, **ACPI `poweroff`/reboot**), **вытесняющую многопоточность Ring 3 (`PIT IRQ0`, `clone`/`futex`) + 4-уровневый VMM (`mmap`) + динамический загрузчик Linux `.so` (`DT_NEEDED`/`DT_GNU_HASH`, `dlopen`/`dlsym`) + `libSDL2` + программный OpenGL (`libGL.so.1`)**, защиту от падений (`CrashGuard`), запуск **Linux x86_64 ELF64 (`lxrun`)** и **Windows PE32+ `.exe` (`winrun`)**, единую систему приложений (`CravgStore`, **WebAssembly**, **CHIP-8**), игры **Kvak / Nightshift / Blockfire / SDL2 Breakout / DDNet OpenGL Demo**, локализацию **EN / RU** и браузер **`liteweb.elf`**.
 
 > Документация проекта разделена по тематическим файлам:
-> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.18.0`)
+> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.19.0`)
 > - **Архитектура системы**: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 > - **SDK разработчика**: [`sdk/README.md`](sdk/README.md) (C/C++, Rust `no_std`, Zig, WebAssembly `.wasm`)
 > - **Версия системы**: единый источник истины в [`VERSION`](VERSION) и [`version.h`](version.h) (`CRAVGOS_VERSION` в Си и Lua)
 
 ---
+
+## Что нового в версии 0.19.0
+
+1. **Программный OpenGL (`libGL.so.1`) и `SDL_GL_*` для Linux ELF64** ([gl_shim.h](gl_shim.h), [sdl2_shim.h](sdl2_shim.h), [ring3.h](ring3.h)):
+   - Полностью целочисленный программный растеризатор Q16.16 с захватом `float`/`double` аргументов из `XMM0..XMM7` через `FXSAVE`: матрицы `glOrtho`/`glTranslatef`/`glScalef`/`glRotatef`, текстуры `glTexImage2D` (RGBA/RGB/ALPHA), альфа-блендинг `GL_BLEND`, Gouraud-заливка, `glBegin`/`glEnd`, Vertex Arrays (`glDrawArrays`/`glDrawElements`), базовые VBO, `SDL_GL_CreateContext`/`SwapWindow`/`GetProcAddress`, поддержка `DT_GNU_HASH` в линкере.
+   - Живое OpenGL 2D демо в стиле DDNet **`/bin/gl_ddnet_demo`** ([apps/gl_ddnet_demo.c](apps/gl_ddnet_demo.c)): текстурированный Tee, тайлы, крюк (`GL_LINES`), `SDL_GL_GetProcAddress` и `glDrawArrays` (`lxrun /bin/gl_ddnet_demo` и в `CravgStore`).
+2. **Ускорение отклика мыши (~0.1 с → <5 мс)**:
+   - PS/2 частота опроса увеличена до **`200` Гц** + fast-path для байтов мыши в `key_poll()` ([kernel.c](kernel.c)).
+   - Полный дренаж PS/2-буфера за один вызов в `sdl2_shim.h` + очередь событий `SDL_PollEvent` (`MOUSEMOTION`, `MOUSEBUTTONDOWN`/`UP`, `MOUSEWHEEL`, `SDL_GetRelativeMouseState`).
+   - Быстрая подмена спрайта курсора `W.cur_bg` в `cravgcanvas` ([ccv-loop.lua](wm/cravgcanvas/ccv-loop.lua)) — движение мыши больше не перерисовывает весь холст.
 
 ## Что нового в версии 0.18.0
 

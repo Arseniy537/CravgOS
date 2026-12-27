@@ -67,7 +67,7 @@ enum { G_INIT = C_EXT, G_CLOSE, G_SIZE, G_SIZEOF, G_MEM, G_SURF, G_FREE, G_TARGE
 #endif
 
 struct gev { int k, mods, base; };
-static struct gev gx_q[64];
+static struct gev gx_q[64] XBSS;
 static u32 gx_qh, gx_qt;
 static int gx_mx, gx_my, gx_mb, gx_pmb, gx_wheel, gx_mdx, gx_mdy, gx_mmoved;
 
@@ -831,7 +831,7 @@ static int lua_ext(int id, struct lval *a, int n) {
     }
     if (id == O_APPS) {
 #ifdef OS_APPS_LIST
-        static char ap_buf[4096];
+        static char ap_buf[8192] XBSS;
         int k = OS_APPS_LIST(ap_buf, (int)sizeof ap_buf);
         return ret1(lstr_v(ap_buf, (u32)(k > 0 ? k : 0)));
 #else

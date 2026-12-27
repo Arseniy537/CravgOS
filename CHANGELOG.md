@@ -5,6 +5,22 @@
 
 ---
 
+## [0.19.0] — 2026-12-27
+
+### Программный OpenGL (`libGL.so.1`) и `SDL_GL_*` для Linux x86_64 ELF64
+- **OpenGL Software Rasterizer ([gl_shim.h](gl_shim.h), [ring3.h](ring3.h)):** чистая 64-битная целочисленная реализация Q16.16 без SSE/FPU в ядре (`-mgeneral-regs-only`), с захватом аргументов `float`/`double` из `XMM0..XMM7` через `FXSAVE` на входе в трамплин Ring 3 (`512` слотов в `R3_SHIM_BASE`).
+- **Поддерживаемый OpenGL API:** `glViewport`, `glScissor`, `glEnable`/`glDisable` (`GL_BLEND`, `GL_TEXTURE_2D`, `GL_SCISSOR_TEST`), `glBlendFunc`, матрицы `GL_PROJECTION`/`GL_MODELVIEW` (`glOrtho`, `glTranslatef`, `glScalef`, `glRotatef`, `Push`/`Pop`), immediate-режим (`glBegin`/`glEnd`: `QUADS`, `TRIANGLES`, `TRIANGLE_STRIP`, `TRIANGLE_FAN`, `LINES`, `LINE_STRIP`, `LINE_LOOP`, `POINTS` с Gouraud-интерполяцией и текстурированием), текстуры RGBA/RGB/ALPHA (`glGenTextures`/`BindTexture`/`TexImage2D`/`TexSubImage2D`), Vertex Arrays (`glVertexPointer`, `glTexCoordPointer`, `glColorPointer`, `glDrawArrays`, `glDrawElements`), базовые VBO и `glGetString`/`glGetIntegerv`. Вся память живёт в `kheap` (0 утечек).
+- **Расширение `libSDL2-2.0.so.0` ([sdl2_shim.h](sdl2_shim.h)):** добавлены `SDL_GL_SetAttribute`, `SDL_GL_CreateContext`, `SDL_GL_MakeCurrent`, `SDL_GL_SwapWindow`, `SDL_GL_DeleteContext`, `SDL_GL_GetProcAddress`, `SDL_GL_SetSwapInterval`, `SDL_GL_GetDrawableSize`, `SDL_GetWindowSize`, `SDL_GetCurrentDisplayMode`, `SDL_GetVersion`, `SDL_GetRelativeMouseState`, `SDL_SetRelativeMouseMode`.
+- **Динамический линкер ([ring3.h](ring3.h)):** добавлена поддержка современного `DT_GNU_HASH` (`0x6ffffef5`, используемого в `DDNet-20.3` и Linux `.so`) и виртуальная регистрация `libGL.so.1` / `libEGL` / `libGLES` / `ld-linux`.
+- **OpenGL 2D Демо в стиле DDNet (`/bin/gl_ddnet_demo`, [apps/gl_ddnet_demo.c](apps/gl_ddnet_demo.c), [capp.h](capp.h)):** динамически слинкованный Linux ELF64 (`libSDL2-2.0.so.0` + `libGL.so.1`) с процедурными RGBA-текстурами Tee и тайлов, Gouraud-небом, крюком (`GL_LINES`), вращающейся целью (`SDL_GL_GetProcAddress("glRotatef")`) и HUD через `glDrawArrays` (`lxrun /bin/gl_ddnet_demo`, а также в `CravgStore`).
+
+### Снижение задержки отклика мыши (~0.1 с → <5 мс)
+- **Частота PS/2 мыши `200` Гц + fast-path опроса ([kernel.c](kernel.c)):** частота опроса PS/2 поднята со 100 до 200 Гц; `key_poll()` обрабатывает байты мыши (`st & 0x21`) напрямую без вызова `fbc_sync()` и `vbox_clip_poll()` на каждом байте (опрос буфера обмена VirtualBox троттлится до 1 раза в 20 мс).
+- **Полный дренаж PS/2 в SDL2 ([sdl2_shim.h](sdl2_shim.h)):** `sdl_pump_hw()` вычитывает все накопившиеся байты контроллера 8042 за один вызов `SDL_PollEvent` / `SDL_GetMouseState` / `SDL_Delay` в 32-элементную очередь событий (устраняет 4-кадровый лаг сборки 4-байтового пакета IntelliMouse), добавлены события `SDL_MOUSEBUTTONDOWN`/`UP` и `SDL_MOUSEWHEEL`.
+- **Быстрый курсор в `cravgcanvas` ([wm/cravgcanvas/ccv-loop.lua](wm/cravgcanvas/ccv-loop.lua)):** добавлена аппаратно-лёгкая подмена спрайта курсора `W.cur_bg` с частичным `gfx.flip` только прямоугольников `12×19` — движение мыши больше не вызывает полную перерисовку холста `1024×768`.
+
+---
+
 ## [0.18.0] — 2026-12-27
 
 ### Динамический загрузчик ELF64 (`.so` / `dlopen`) и SDL2 Shim

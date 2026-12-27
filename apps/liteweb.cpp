@@ -145,7 +145,7 @@ body { background: #f8fafc; color: #0f172a; margin: 0; font-family: sans-serif; 
 .note { margin-top: 12px; padding: 8px 12px; background: #eff6ff; border-left: 3px solid #2563eb; font-size: 13px; color: #334155; }
 </style></head><body>
 <div class="hero">
-  <h1>CravgOS 0.18.0 &mdash; litehtml Web Browser</h1>
+  <h1>CravgOS 0.19.0 &mdash; litehtml Web Browser</h1>
   <p>Native C++ ELF64: HTML5 &bull; CSS3 &bull; HTTP gzip &bull; WebP/PNG/JPEG &bull; Unlimited Downloads &bull; RU/EN (Alt+Shift)</p>
 </div>
 <div class="wrap">
@@ -197,9 +197,9 @@ th { background: #1e293b; color: #ffffff; border: 1px solid #334155; padding: 6p
 td { border: 1px solid #cbd5e1; padding: 6px; }
 .ok { color: #15803d; font-weight: bold; }
 </style></head><body>
-<div class="bar"><b>CravgOS 0.18.0 CSS3 Engine Test</b> <a href="about:start">&larr; Back to Start</a></div>
+<div class="bar"><b>CravgOS 0.19.0 CSS3 Engine Test</b> <a href="about:start">&larr; Back to Start</a></div>
 <h1>Заголовок H1 &mdash; Кириллица и Латиница</h1>
-<p>Браузер <b>litehtml</b> в CravgOS 0.18.0 рендерит HTML5-дерево (парсер <code>gumbo</code>), каскадные таблицы стилей <b>CSS3</b>,
+<p>Браузер <b>litehtml</b> в CravgOS 0.19.0 рендерит HTML5-дерево (парсер <code>gumbo</code>), каскадные таблицы стилей <b>CSS3</b>,
 флексбоксы (<code>display: flex</code>), таблицы и сглаженные пропорциональные шрифты разных кеглей (12&ndash;32 px).</p>
 <div class="cols">
   <div class="box">

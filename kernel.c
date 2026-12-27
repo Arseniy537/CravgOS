@@ -322,7 +322,7 @@ static void mouse_init(void) {
     mouse_write(0xF6);                                   /* настройки по умолчанию */
     mouse_write(0xF3); mouse_write(200); mouse_write(0xF3); mouse_write(100); mouse_write(0xF3); mouse_write(80);
     if (mouse_write(0xF2) && kbc_wait_r() && inb(0x60) == 3) mouse_wheel_mode = 1;   /* IntelliMouse: колесо */
-    mouse_write(0xF3); mouse_write(100);
+    mouse_write(0xF3); mouse_write(200);                 /* 200 Гц для минимальной задержки отклика (5 мс) */
     if (mouse_write(0xF4)) mouse_ok = 1;                 /* поток данных */
 }
 
@@ -375,9 +375,16 @@ static void ru_init(void) {                        /* ЙЦУКЕН в кодов
     smap_ru[0x03] = '"'; smap_ru[0x04] = '#'; smap_ru[0x05] = ';'; smap_ru[0x07] = ':'; smap_ru[0x08] = '?';
 }
 static void vbox_clip_poll(void);
+static u32 clip_poll_last_ms;
 static int key_poll(void) {            /* -1 если клавиши нет */
-    now_ms(); fbc_sync(); vbox_clip_poll();
     u8 st = inb(0x64);
+    if ((st & 0x21) == 0x21) {         /* fast-path для мыши: без лишнего VMMDev/fbcon overhead на каждом байте */
+        mouse_byte(inb(0x60));
+        return -1;
+    }
+    u32 tnow = now_ms();
+    if (!gx_wm) fbc_sync();
+    if (tnow - clip_poll_last_ms >= 20u) { clip_poll_last_ms = tnow; vbox_clip_poll(); }
     if (!(st & 1)) return -1;
     u8 sc = inb(0x60);
     if (st & 0x20) { mouse_byte(sc); return -1; }          /* байт от мыши */
@@ -1797,7 +1804,7 @@ static void page_viewer(const char *title) {
 static char br_url[256], br_status[100];
 static char br_hist[BR_HIST][256] XBSS;
 static int br_hn, br_top, br_focus, br_hover, br_dirty;
-static struct hres br_res;
+static struct hres br_res XBSS;
 static u8 http_data[262144] XBSS;
 static const char br_start[] =
     "<h1>Cravgos Web</h1><p>A text-mode browser. <b>Click</b> links with the mouse, scroll with the wheel, "
@@ -3614,7 +3621,7 @@ static volatile u64 guard_vec = 0, guard_err = 0, guard_rip = 0, guard_cr2 = 0;
 #define GUARD_VARS_DEFINED
 #define ELF_CRASH_GUARD
 #include "elf.h"
-static int gx_mx, gx_my, gx_mb;
+static int gx_mx, gx_my, gx_mb, gx_wheel;
 #include "ring3.h"
 #include "pe_loader.h"
 static int capp_iso_exists(const char *p) { u32 lba = 0, sz = 0; int id = 0; return iso_present && iso_stat(p, &lba, &sz, &id) == 0 && !id; }
@@ -3758,8 +3765,8 @@ static const char *abi_clip_get(void) {
 static void abi_clip_set(const char *s, int len) { lua_setclip(s, len); }
 
 static int abi_ha_active, abi_ha_netconf;
-static struct hres abi_ha_res;
-static char abi_ha_url[512];
+static struct hres abi_ha_res XBSS;
+static char abi_ha_url[512] XBSS;
 static u8 *abi_ha_hb, *abi_ha_hr;
 static u8 *abi_ha_prev_hb, *abi_ha_prev_hr;
 static int abi_ha_prev_hm, abi_ha_prev_hrm;

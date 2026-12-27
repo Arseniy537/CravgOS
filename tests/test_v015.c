@@ -144,7 +144,7 @@ static void put16le(u8 *p, u16 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
 static void put32le(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); p[2] = (u8)(v >> 16); p[3] = (u8)(v >> 24); }
 
 int main(void) {
-    CHECK(strcmp(CRAVGOS_VERSION, "0.18.0") == 0 || strcmp(CRAVGOS_VERSION, "0.17.0") == 0 || strcmp(CRAVGOS_VERSION, "0.16.0") == 0 || strcmp(CRAVGOS_VERSION, "0.15.0") == 0);
+    CHECK(strcmp(CRAVGOS_VERSION, "0.19.0") == 0 || strcmp(CRAVGOS_VERSION, "0.18.0") == 0 || strcmp(CRAVGOS_VERSION, "0.17.0") == 0 || strcmp(CRAVGOS_VERSION, "0.16.0") == 0 || strcmp(CRAVGOS_VERSION, "0.15.0") == 0);
     CHECK(CRAVG_ABI_VERSION == 2u);
 
     kheap_init(g_heap, sizeof g_heap);
@@ -215,7 +215,7 @@ int main(void) {
     CHECK(capp_resolve_assoc("/home/pong.ch8", cmd, sizeof cmd) && strstr(cmd, "cravgemu.elf"));
     CHECK(capp_resolve_assoc("/share/demo.wasm", cmd, sizeof cmd) && strstr(cmd, "cravgwasm.elf"));
 
-    char tsv[4096];
+    char tsv[8192];
     int tlen = capp_list_tsv(tsv, sizeof tsv);
     CHECK(tlen > 200 && strstr(tsv, "cravgstore\t") && strstr(tsv, "cravgemu\t") && strstr(tsv, "cravgwasm\t") && strstr(tsv, "mygame\t"));
 

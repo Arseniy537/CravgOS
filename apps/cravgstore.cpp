@@ -107,9 +107,9 @@ static void store_filter(StoreState *s) {
 static void store_reload(StoreState *s) {
     s->napps = 0;
     if (!s->api->apps_list) return;
-    char *buf = (char *)s->api->malloc(4096);
+    char *buf = (char *)s->api->malloc(8192);
     if (!buf) return;
-    int n = s->api->apps_list(buf, 4096);
+    int n = s->api->apps_list(buf, 8192);
     int i = 0;
     while (i < n && s->napps < MAX_APPS) {
         AppEntry &e = s->apps[s->napps];

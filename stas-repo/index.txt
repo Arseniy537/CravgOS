@@ -3,7 +3,7 @@ blockfire ceb5f405e80b104e71c7351598db184e399f085d3b4abf8157eca16997b8853e 16941
 calendar cd685a444ec30d76754549ccd01b4d499cc0b03785d8714e74f902eb4f1db1d1 2041 month calendar: arrows move, t today, g go to, q quit
 cravgbar e5e5acdda2dbe25440a8306dc6de9c8ab4ce6c7739d98133df42759f554eae77 8099 panel in the style of tint2: launchers, desktops, taskbar, clock. Config: /etc/cravgwm/cravgbar.xml
 cravgbg b1fe930a0381c7b60f7d394eb2beca8d1c5363f7bbccd5cf0af862f8f98ce5ef 4894 wallpaper in the style of feh: solid, gradient, pattern, BMP image, live switching. Config: /etc/cravgwm/cravgbg.xml
-cravgcanvas d54556b8180bf73b05259a40a6afb270d90d3012c5d2a6cf7a357484e64953ff 17460 Infinite 2D Zoomable Canvas Window Manager for CravgOS 0.18.0
+cravgcanvas b7611cbd333d8deb2d5fab56245d28359066d73011745461964bfa7c7def3412 18150 Infinite 2D Zoomable Canvas Window Manager for CravgOS 0.18.0
 cravgconf e84d805b369bae8bbd168773aa2fbd9e958cf27ba59160efb5221d9af9834b68 8212 settings center for Cravgos configs, themes, wallpaper and fetch. Config: none
 cravgedit 2a6e3e9e2974904c0bdb7babd57440310d6e3942606ff534063b73ca87804777 13700 multi-line GUI text viewer and editor with clipboard. Config: /etc/cravgwm/cravgedit.xml
 cravgfm ebc40cb17d93b6871163ba53fffccb7d7878d19ba88e4a1be6e157054f71d682 8129 cravgfm
