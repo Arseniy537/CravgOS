@@ -5,6 +5,24 @@
 
 ---
 
+## [0.16.0] — 2026-12-27
+
+### Исправление мыши
+- **Исправлено колесо прокрутки PS/2 IntelliMouse ([kernel.c](kernel.c)):** убрано ошибочное обнуление отрицательных байт `0xFF` (`if (mpkt[3] & 0xF0)`) и исправлен знак прокрутки (`-z` для WM/ELF64, `z` для CLI). Прокрутка вверх и вниз снова работает корректно во всех приложениях (`CravgStore`, `liteweb`, `cravgfm`, `cravgconf`, `cravgbar`, `cravgview`, `cravgmedia`).
+
+### Изоляция процессов, Ring 3, VMM и фундамент совместимости (Linux ELF + мини-Wine)
+- **Защита от падений приложений (`CrashGuard`, [ring3_asm.inc](ring3_asm.inc), [elf.h](elf.h), [luagfx.h](luagfx.h)):** исключения процессора (`#DE`, `#UD`, `#GP`, `#PF`) внутри нативных приложений больше не роняют ОС или WM — ядро восстанавливает контекст, выгружает аварийное приложение и выводит сообщение (`appcrash` для проверки).
+- **Настоящий Ring 3 + VMM + `syscall`/`sysret` ([ring3.h](ring3.h)):** 64-битная GDT с User Code/Data (`0x23`/`0x1B`), 64-битный TSS (`RSP0`), MSR `IA32_STAR`/`LSTAR`/`FMASK`/`EFER.SCE`, изолированные таблицы страниц `PML4` (ядро защищено как supervisor-only, приватные 4 КБ User-страницы `0x400000..0x7FFFFF`).
+- **Запуск статических Linux x86_64 ELF64 в Ring 3 (`lxrun`):** диспетчер Linux syscalls (`read`, `write`, `open`, `close`, `brk`, `getpid`, `uname`, `clock_gettime`, `exit`, `exit_group`) + встроенный тестовый Linux-бинарник `/bin/linux_hello`.
+- **Загрузчик Windows PE32+ `.exe` и мини-Wine ([pe_loader.h](pe_loader.h), `winrun`):** парсер MZ/PE32+, релокации `DIR64`, разрешение IAT к встроенным заглушкам `kernel32.dll`/`msvcrt.dll` (`GetStdHandle`, `WriteFile`, `WriteConsoleA`, `GetTickCount`, `HeapAlloc`, `HeapFree`, `ExitProcess`) + настоящий Windows `.exe` `/bin/win_hello.exe`.
+
+### Новые игры на движке GLYPHE
+- **Обновлён движок [glyphe](wm/glyphe/glyphe.lua):** добавлены целочисленные `G.isqrt`, 32-направленная тригонометрия (`cos32`/`sin32`/`atan32`/`angdiff32`) и `Map:bullet()` для top-down шутеров.
+- **Nightshift ([wm/nightshift/](wm/nightshift/)):** портирован под 64-битную целочисленную Lua (3 этажа: Lobby Job, Warehouse, Penthouse; оружие ближнего/дальнего боя, бросок оружия, комбо, двери, flow-field ИИ, нативное окно `cravgwm` + `CravgStore`).
+- **Blockfire ([wm/blockfire/](wm/blockfire/)):** портирован 8-направленный городской шутер (карта 148×55, здания/окна/парки/машины, 40 врагов, аптечки `+`, тройной выстрел `S`, оптимизированный ограниченный BFS без GC-спайков, нативное окно `cravgwm` + `CravgStore`).
+
+---
+
 ## [0.15.0] — 2026-12-27
 
 ### Единая система приложений и магазин CravgStore

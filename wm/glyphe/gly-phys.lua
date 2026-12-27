@@ -15,7 +15,7 @@ return function(G, S)
       for k, v in pairs(legend) do
         local kb = type(k) == "number" and k or k:byte(1)
         local gb = v.gb or (v.glyph and v.glyph:byte(1)) or kb
-        lg[kb] = {gb = gb, color = v.color or 7, solid = v.solid == true}
+        lg[kb] = {gb = gb, color = v.color or 7, solid = v.solid == true, bullet = v.bullet == true}
       end
     end
     local w = 0
@@ -45,6 +45,12 @@ return function(G, S)
     if tx < 0 or tx >= self.w then return true end
     local t = self.legend[self:getb(tx, ty)]
     return t ~= nil and t.solid
+  end
+
+  function Map:bullet(tx, ty)
+    if tx < 0 or tx >= self.w or ty < 0 or ty >= self.h then return true end
+    local t = self.legend[self:getb(tx, ty)]
+    return t ~= nil and t.bullet
   end
 
   function Map:draw()

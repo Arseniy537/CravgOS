@@ -1,4 +1,4 @@
-# Архитектура Cravgos 0.15.0 (`x86_64`)
+# Архитектура Cravgos 0.16.0 (`x86_64`)
 
 ## 1. Загрузка и карта памяти
 
@@ -24,6 +24,7 @@
 | [kheap.h](kheap.h) | Динамическая куча (`kmalloc`/`kcalloc`/`krealloc`/`kfree`/`kmalloc_aligned`) с объединением блоков |
 | [iso9660.h](iso9660.h) | Драйвер ATAPI CD-ROM (PIO `READ(12)`) и парсер ISO9660 для чтения файлов > 8192 Б (`/bin/*.elf`, `/share/*`) |
 | [cravg_abi.h](cravg_abi.h), [elf.h](elf.h), [capp.h](capp.h) | ABI v2 (`now_us`, `key_down`, PCM-стрим, уведомления, локаль), загрузчик ELF64 (`ET_DYN`), единая система приложений `.capp` (`CAPP1`), реестр и ассоциации файлов |
+| [ring3.h](ring3.h), [ring3_asm.inc](ring3_asm.inc), [pe_loader.h](pe_loader.h) | Защита от падений (`CrashGuard`), 64-битный Ring 3 (GDT+TSS+`syscall`/`sysret`), VMM с изолированным `PML4`, запуск Linux x86_64 ELF (`lxrun`) и Windows PE32+ `.exe` с мини-`kernel32` (`winrun`) |
 | [sdk/](sdk/), [apps/](apps/), [third_party/litehtml/](third_party/litehtml/) | UI-тулкит `cravg_ui.h`, многоязычный SDK (C/C++, Rust, Zig, WASM) и нативные ELF64-приложения (`liteweb.elf`, `cravgstore.elf`, `cravgview.elf`, `cravgmedia.elf`, `cravgemu.elf`, `cravgwasm.elf`) |
 | [kernel.c](kernel.c) | Точка входа `kmain()`, прерывания/IDT, клавиатура/мышь, PCI, шелл, команды, классический `gui` и клей между подсистемами |
 | [fs.h](fs.h) | Динамическая иерархическая RAMFS в `kheap` (`256` узлов, имена до 47 символов, **безлимитный размер файлов**) |

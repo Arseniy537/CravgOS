@@ -1,4 +1,5 @@
 bench aef6d32dc1ad8bf1a1c902ac8baf446b1ef31690f2da238826d547f7db584ec3 402 CPU performance benchmark in stas
+blockfire ceb5f405e80b104e71c7351598db184e399f085d3b4abf8157eca16997b8853e 16941 8-way top-down city shooter on GLYPHE (native WM window or terminal)
 calendar cd685a444ec30d76754549ccd01b4d499cc0b03785d8714e74f902eb4f1db1d1 2041 month calendar: arrows move, t today, g go to, q quit
 cravgbar e5e5acdda2dbe25440a8306dc6de9c8ab4ce6c7739d98133df42759f554eae77 8099 panel in the style of tint2: launchers, desktops, taskbar, clock. Config: /etc/cravgwm/cravgbar.xml
 cravgbg b1fe930a0381c7b60f7d394eb2beca8d1c5363f7bbccd5cf0af862f8f98ce5ef 4894 wallpaper in the style of feh: solid, gradient, pattern, BMP image, live switching. Config: /etc/cravgwm/cravgbg.xml
@@ -11,13 +12,13 @@ cravgpaint a16afe644676dc39681386b23bc5d7ee0f9a49d3613f709c8b68d1253a52a29c 1152
 cravgplay 98fdba82361f5b3a8ed72d9ba3059ca48d438537ca66180fae79b077ccce510b 8193 Audio/Video Player (AC'97, SB16, PIT WAV & CVA1)
 cravgrun 6dddc5c8677359989d7f76559ddc54d7f0fe1e61181fbd602b250dab5b5c06a8 4267 launcher in the style of rofi: drun, window, run modes. Config: /etc/cravgwm/cravgrun.xml
 cravgtask 4ee134a5c16a71f822726e2dff09958b1dc635709b5656aa55d157e751f750a1 17125 Task Manager, Performance & Freeze/Spike Tracer. Config: none
-cravgterm 3e67135967459852a24f921680e4047b520a05a84deb3262764f8a1ae67766f4 31803 terminal window: shell commands, interactive TTY apps, GUI launchers, clipboard. Config: cravgterm.xml
+cravgterm c80730b0a83d5e1f6ca64b823daf0f659116fb8956eb9882071b215b9c88a1c0 31844 terminal window: shell commands, interactive TTY apps, GUI launchers, clipboard. Config: cravgterm.xml
 cravgweb 4bb397db5e866e59721f3510ca94b5e14fbcdbb1d9a4a8a612effe4b2cae7469 19675 GUI web browser (HTTP/HTTPS, local files, bookmarks). Config: /etc/cravgwm/cravgweb.xml
 cravgwm 3b321b62c61ec71ca2aedd684b6d6140f6d6ff5ebbefefc5a59e347b8223c149 73701 floating window manager in the style of Openbox (configuration: /etc/cravgwm/*.xml)
 cwm-doc 94ff80144ef2256f814c7575e6dd3548aad88eecee125bd0e8563fe17dd56d83 6021 reference for cravgwm config, apps, templates and telemetry (run in text console: cwm-doc)
 dice b13b8850fb694b72cca438ccae1ec3d6193c780c1e40fa52edb988d41874a746 846 Roll the dice against the computer!
 fact a719ae5713ec3166dd71a0818b8676d1da21502372f570b8a749159928c7713e 288 Calculate factorial n!
-glyphe 0629eb853d2af51f9a13dd8e46024195059928a7b90748846134f6a645271b3a 15050 lightweight 2D ASCII game engine for CravgOS (fixed-point 1000=1 tile, byte cells)
+glyphe ba730e48955cd95bd65f7c82f61629cdf23b1372565e256b3cd019008cfdcf67 16444 lightweight 2D ASCII game engine for CravgOS (fixed-point 1000=1 tile, byte cells)
 guess e3e3986fbf35f0230b2f4754d5b5bac3dbd044e1deda37eb190598e5785ae60b 384 Guess the number (1-100)
 kvak cfe0514cd9667e7af7fc6ba4fd323ada80d30a161c2dddc1f2944d0fd153127c 8864 frog platformer on the GLYPHE engine (native WM window or terminal)
 luaide-help 36001b480e4a53b538e97ad51a83a8e9f9c128d2d97a1703d1182c67339ce1fe 1633 Lua reference pages (module of luaide)
@@ -26,6 +27,7 @@ luaide-repl e2328739fd0cd03d4e8ff65d0d427c623ac6b5b9aef8e955eba655ac9f57ae40 878
 luaide-ui 680e2c46f075a18c0e2e03dd7932f1e9ec8b49e8c80c2453e768790f32008ea0 2868 screen and file helpers for luaide (module)
 luaide 59b8eb2e900de4051febf12680569df90cdd5d085128fac2d118b4936896c5e8 2330 Lua IDE: files in /lua, edit, run, check, console, help
 math e0ba7b9033a7b74d1d15bdd766a8ba5542a9281d0ded9119cb4ed99f5b12e1d5 1183 Math utility: Power, Sum, GCD, Prime
+nightshift 70444a7b5609dbe4edbf0070628419401b74eda8a75d639901b4d3708b397e2d 29055 top-down one-hit-kill ASCII action (Hotline Miami style) on GLYPHE
 nim 8bd46690baf6d7cd6887e3e9aa9027569d5e80caf256e638c719c25aaf346283 587 game: take 1-3 sticks, whoever takes the LAST stick loses
 tetris-lib 2fe31c348180f53820ef5a749c7a632a8a13f235a6951b173b846654912fe20c 1970 game logic for tetris (module, installed with it)
 tetris 1a80f4aeffd535644fbad5a527c8c9792a1f92af7694164941ad784264eb8690 1975 falling blocks: arrows, space drops, p pause, q quit

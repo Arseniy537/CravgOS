@@ -1,5 +1,5 @@
 --stas-bundle
-@@ glyphe 5244
+@@ glyphe 6419
 --lua
 --members gly-be gly-phys
 -- glyphe - lightweight 2D ASCII game engine for CravgOS (fixed-point 1000=1 tile, byte cells)
@@ -21,6 +21,39 @@ local function max(a, b) return a > b and a or b end
 function G.clamp(v, a, b) return v < a and a or (v > b and b or v) end
 function G.approach(v, t, d) if v < t then return min(v + d, t) end return max(v - d, t) end
 function G.rand(a, b) return math.random(a, b) end
+
+-- 64-bit integer math helpers for top-down games (32-step angle circle 0..31, scale 1000)
+local COS32 = {[0]=1000,981,924,831,707,556,383,195,0,-195,-383,-556,-707,-831,-924,-981,
+               -1000,-981,-924,-831,-707,-556,-383,-195,0,195,383,556,707,831,924,981}
+function G.cos32(a) return COS32[a & 31] end
+function G.sin32(a) return COS32[(a - 8) & 31] end
+function G.isqrt(n)
+  if n <= 0 then return 0 end
+  local x = n
+  local y = (x + 1) // 2
+  while y < x do x = y y = (x + n // x) // 2 end
+  return x
+end
+function G.atan32(dy, dx)
+  if dx == 0 and dy == 0 then return 0 end
+  local ax, ay = abs(dx), abs(dy)
+  local q
+  if ax >= ay then
+    local r = ay * 1000 // max(1, ax)
+    q = r < 98 and 0 or (r < 303 and 1 or (r < 535 and 2 or (r < 821 and 3 or 4)))
+  else
+    local r = ax * 1000 // max(1, ay)
+    q = r < 98 and 8 or (r < 303 and 7 or (r < 535 and 6 or (r < 821 and 5 or 4)))
+  end
+  if dx < 0 and dy >= 0 then return (16 - q) & 31
+  elseif dx < 0 and dy < 0 then return (16 + q) & 31
+  elseif dx >= 0 and dy < 0 then return (32 - q) & 31 end
+  return q & 31
+end
+function G.angdiff32(a, b)
+  local d = (a - b) & 31
+  return d >= 16 and d - 32 or d
+end
 
 function G.init(o)
   o = o or {}
@@ -346,7 +379,7 @@ return function(G, S)
   end
 end
 
-@@ gly-phys 3986
+@@ gly-phys 4205
 --lua
 -- gly-phys - GLYPHE tilemap and AABB fixed-point physics (1000 units = 1 tile)
 return function(G, S)
@@ -364,7 +397,7 @@ return function(G, S)
       for k, v in pairs(legend) do
         local kb = type(k) == "number" and k or k:byte(1)
         local gb = v.gb or (v.glyph and v.glyph:byte(1)) or kb
-        lg[kb] = {gb = gb, color = v.color or 7, solid = v.solid == true}
+        lg[kb] = {gb = gb, color = v.color or 7, solid = v.solid == true, bullet = v.bullet == true}
       end
     end
     local w = 0
@@ -394,6 +427,12 @@ return function(G, S)
     if tx < 0 or tx >= self.w then return true end
     local t = self.legend[self:getb(tx, ty)]
     return t ~= nil and t.solid
+  end
+
+  function Map:bullet(tx, ty)
+    if tx < 0 or tx >= self.w or ty < 0 or ty >= self.h then return true end
+    local t = self.legend[self:getb(tx, ty)]
+    return t ~= nil and t.bullet
   end
 
   function Map:draw()

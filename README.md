@@ -1,16 +1,27 @@
-# Cravgos (CravOS) v0.15.0 (x86_64)
+# Cravgos (CravOS) v0.16.0 (x86_64)
 
 **Cravgos** — учебная автономная 64-битная операционная система (**x86_64 / AMD64 Long Mode**), написанная на freestanding Си/C++ и ассемблере без использования стандартной библиотеки (`libc`).
 
-ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), занимает всего **~3.6–3.8 МиБ ОЗУ в фоне**, поддерживает реальное железо (**Intel HDA/AC'97/SB16**, **e1000/e1000e/RTL8139/RTL8168-8169/VirtIO-Net**, **SATA AHCI**, **FAT32**, **ACPI `poweroff`/reboot**), безлимитную ФС (`CravgFS v3`), **единую систему приложений** (`.capp`, `CravgStore`, ABI v2, SDK для C/C++/Rust/Zig, безопасная песочница **WebAssembly**, эмулятор **CHIP-8**), локализацию **EN / RU**, нативный браузер **`liteweb.elf`**, просмотрщик фото **`cravgview.elf`** и медиаплеер **`cravgmedia.elf`**.
+ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), занимает всего **~3.6–3.8 МиБ ОЗУ в фоне**, поддерживает реальное железо (**Intel HDA/AC'97/SB16**, **e1000/e1000e/RTL8139/RTL8168-8169/VirtIO-Net**, **SATA AHCI**, **FAT32**, **ACPI `poweroff`/reboot**), **Ring 3 + VMM (`PML4`) + `syscall`/`sysret`**, защиту от падений приложений (`CrashGuard`), запуск статических **Linux x86_64 ELF (`lxrun`)** и консольных **Windows PE32+ `.exe` (`winrun`)**, единую систему приложений (`.capp`, `CravgStore`, ABI v2, **WebAssembly**, **CHIP-8**), игры **Kvak / Nightshift / Blockfire**, локализацию **EN / RU** и браузер **`liteweb.elf`**.
 
 > Документация проекта разделена по тематическим файлам:
-> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.15.0`)
-> - **Архитектура системы**: [`ARCHITECTURE.md`](ARCHITECTURE.md) (карта памяти ~3.6 МиБ, `kheap`, ISO9660, ELF64 ABI v2, `.capp`, `litehtml`, CravgFS v3, HDA/NIC/ACPI и `cravgwm`)
+> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.16.0`)
+> - **Архитектура системы**: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 > - **SDK разработчика**: [`sdk/README.md`](sdk/README.md) (C/C++, Rust `no_std`, Zig, WebAssembly `.wasm`)
 > - **Версия системы**: единый источник истины в [`VERSION`](VERSION) и [`version.h`](version.h) (`CRAVGOS_VERSION` в Си и Lua)
 
 ---
+
+## Что нового в версии 0.16.0
+
+1. **Исправлено колесо прокрутки PS/2-мыши** ([kernel.c](kernel.c)): корректная обработка знакового 8-битного байта колеса (`0xFF` = вверх, `0x01` = вниз) и правильное направление прокрутки во всех CLI, WM и нативных приложениях.
+2. **Изоляция, Ring 3, VMM и фундамент совместимости (Linux ELF + мини-Wine)**:
+   - **`CrashGuard`** ([ring3_asm.inc](ring3_asm.inc), [elf.h](elf.h), [luagfx.h](luagfx.h)): исключения внутри приложений перехватываются без падения ОС/WM (тест: `appcrash`).
+   - **Ring 3 + VMM + `syscall`/`sysret`** ([ring3.h](ring3.h)): GDT User segments + 64-битный TSS + изолированные таблицы страниц `PML4` + Linux x86_64 syscalls (`lxrun /bin/linux_hello`).
+   - **Загрузчик Windows PE32+ `.exe` (мини-Wine)** ([pe_loader.h](pe_loader.h)): релокации `DIR64`, разрешение IAT (`kernel32.dll`/`msvcrt.dll`) и запуск настоящих Windows x86_64 `.exe` (`winrun /bin/win_hello.exe`).
+3. **Новые игры на движке `glyphe`** (целочисленная Lua, нативные окна `cravgwm`, доступны в `CravgStore` и терминале):
+   - **`nightshift`** — Hotline Miami ASCII-экшен (3 этажа, оружие, броски, комбо, двери, ИИ).
+   - **`blockfire`** — 8-направленный городской шутер (карта 148×55, 40 врагов, аптечки и тройной выстрел).
 
 ## Что нового в версии 0.15.0
 

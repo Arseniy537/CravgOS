@@ -507,4 +507,5 @@ exc_stack:
     .skip 8192
 exc_stack_top:
 
+.include "ring3_asm.inc"
 .include "cyrfont.inc"

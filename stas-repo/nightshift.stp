@@ -1,0 +1,719 @@
+--stas-bundle
+@@ nightshift 5871
+--lua
+--needs glyphe
+--members ns-ai ns-cmb ns-lvl ns-ui
+-- nightshift - top-down one-hit-kill ASCII action (Hotline Miami style) on GLYPHE
+local M = {}
+local G = dofile("/apps/glyphe")
+local L = dofile("/apps/ns-lvl")
+local st = {level_i=1, base_score=0, score=0, combo=0, combo_t=0, max_combo=0, ltime=0, kills=0, exit_on=false, cd=0, aim_lock=0, flow_t=0}
+local C = dofile("/apps/ns-cmb")(G, L, st)
+local A = dofile("/apps/ns-ai")(G, L, st, C)
+local WEP, KIND = L.WEAPONS, L.KIND
+local title, play, clear, win = {}, {}, {}, {}
+dofile("/apps/ns-ui")(G, L, st, C, play, title, clear, win)
+
+local function abs(x) return x < 0 and -x or x end
+local function rand(a, b) return math.random(a, b) end
+
+local function new_enemy(c, x, y)
+  local wp = KIND[c:lower()]
+  return G.body({
+    x=x*1000, y=y*1000, w=2000, h=1000, gravity=0, wp=wp, patrol=(c ~= c:lower()),
+    hp=1, stun=0, alert=false, react=0, wind=0, burst=0, bt=0, baim=0,
+    fa=rand(0, 7)*4, turn=rand(1000, 4000), anim=rand(0, 3000),
+    spd=(wp == "bat" or wp == "knife") and 8000 or 6000
+  })
+end
+
+function play.load(idx, keep_base)
+  collectgarbage()
+  st.level_i = idx or st.level_i or 1
+  if not keep_base then st.base_score = st.base_score or 0 end
+  local lv = L.LEVELS[st.level_i]
+  st.level, st.mw, st.mh = lv, lv.w, lv.h
+  local rows, groups = L.build(lv)
+  st.map = G.tilemap(rows, L.LEGEND)
+  st.doors, st.pass = groups, {}
+  local function pt(x, y) local c = st.map:get(x, y) return c == "D" or not st.map:solid(x, y) end
+  for y = 0, st.mh - 1 do for x = 0, st.mw - 1 do st.pass[x + y * st.mw] = pt(x, y) and pt(x + 1, y) end end
+  st.P = G.body({
+    x=lv.start[1]*1000, y=lv.start[2]*1000, w=2000, h=1000, gravity=0,
+    weapon=(st.level_i == 3) and "pistol" or "fists", ammo=(st.level_i == 3) and 9 or 0,
+    aim=0, dead=false, burst=0, bt=0
+  })
+  st.enemies, st.bullets, st.ebullets, st.items, st.thrown, st.particles, st.popups, st.decals = {},{},{},{},{},{},{},{}
+  for _, e in ipairs(lv.ents) do st.enemies[#st.enemies + 1] = new_enemy(e[1], e[2], e[3]) end
+  for _, it in ipairs(lv.items) do st.items[#st.items + 1] = {wp=it[1], x=it[2]*1000, y=it[3]*1000, ammo=WEP[it[1]].ammo or 0} end
+  st.score, st.combo, st.combo_t, st.max_combo, st.ltime, st.kills = st.base_score, 0, 0, 0, 0, 0
+  st.cd, st.aim_lock, st.exit_on, st.flow_t = 0, 0, false, 0
+  A.compute_flow()
+  G.cam.x, G.cam.y = 0, 0
+  G.follow(st.P.x + 1000, st.P.y, st.mw * 1000, st.mh * 1000, 100)
+end
+
+local function pick_up()
+  local P, best, bd = st.P, nil, 999999
+  for i, it in ipairs(st.items) do
+    local dx, dy = abs((it.x + 500) - (P.x + 1000)), abs(it.y - P.y)
+    if dx <= 3500 and dy <= 1600 and dx + dy * 2 < bd then best, bd = i, dx + dy * 2 end
+  end
+  if not best then return end
+  local it = table.remove(st.items, best)
+  C.drop_item(P.x, P.y, P.weapon, P.ammo)
+  P.weapon, P.ammo = it.wp, it.ammo
+end
+
+local function throw_weapon()
+  local P = st.P
+  if P.weapon == "fists" then return end
+  local ang = C.assisted_angle()
+  st.thrown[#st.thrown + 1] = {
+    x=P.x+1000, y=P.y+500, ang=ang, wp=P.weapon, ammo=P.ammo, life=700,
+    vx=G.cos32(ang)*64, vy=G.sin32(ang)*32
+  }
+  P.weapon, P.ammo, st.cd = "fists", 0, 300
+end
+
+function play.update(dt)
+  if G.pressed("esc") then G.switch(title) return end
+  local P = st.P
+  if G.pressed("r") or (P.dead and G.pressed("enter", "space")) then play.load(st.level_i, true) return end
+  for i = #st.particles, 1, -1 do st.particles[i].t = st.particles[i].t - dt if st.particles[i].t <= 0 then table.remove(st.particles, i) end end
+  for i = #st.popups, 1, -1 do st.popups[i].t = st.popups[i].t - dt if st.popups[i].t <= 0 then table.remove(st.popups, i) end end
+  if P.dead then return end
+  st.ltime = st.ltime + dt
+  if st.combo_t > 0 then st.combo_t = st.combo_t - dt if st.combo_t <= 0 then st.combo = 0 end end
+  st.cd = st.cd - dt
+
+  local mx = (G.down("d") and 1 or 0) - (G.down("a") and 1 or 0)
+  local my = (G.down("s") and 1 or 0) - (G.down("w") and 1 or 0)
+  local tvx, tvy = 0, 0
+  if mx ~= 0 or my ~= 0 then
+    local sc = (mx ~= 0 and my ~= 0) and 707 or 1000
+    tvx, tvy = mx * sc * 20, my * sc * 10
+  end
+  P.vx = G.approach(P.vx, tvx, 90000 * dt // 1000)
+  P.vy = G.approach(P.vy, tvy, 45000 * dt // 1000)
+  G.step_body(P, st.map, dt)
+
+  local ax = (G.down("right") and 1 or 0) - (G.down("left") and 1 or 0)
+  local ay = (G.down("down") and 1 or 0) - (G.down("up") and 1 or 0)
+  if ax ~= 0 or ay ~= 0 then P.aim = G.atan32(ay, ax) st.aim_lock = 1500
+  elseif st.aim_lock > 0 then st.aim_lock = st.aim_lock - dt
+  elseif mx ~= 0 or my ~= 0 then P.aim = G.atan32(my, mx) end
+
+  if G.pressed("space") then C.player_attack() end
+  if G.pressed("e") then pick_up() end
+  if G.pressed("t") then throw_weapon() end
+  if P.burst > 0 then
+    P.bt = P.bt - dt
+    if P.bt <= 0 and P.ammo > 0 then C.player_shot(C.assisted_angle()) P.burst = P.burst - 1 P.bt = 70
+    elseif P.ammo <= 0 then P.burst = 0 end
+  end
+
+  A.update_doors()
+  st.flow_t = st.flow_t - dt
+  if st.flow_t <= 0 then A.compute_flow() st.flow_t = 300 end
+  for _, e in ipairs(st.enemies) do A.update_enemy(e, dt) end
+  C.update_bullets(st.bullets, dt, true)
+  C.update_bullets(st.ebullets, dt, false)
+  A.update_thrown(dt)
+
+  if #st.enemies == 0 then st.exit_on = true end
+  if st.exit_on then
+    local ex, ey = st.level.exit[1] * 1000, st.level.exit[2] * 1000
+    if P.x < ex + 2000 and ex < P.x + P.w and P.y < ey + 1000 and ey < P.y + P.h then
+      G.switch(clear, {score=st.score, base=st.base_score, time=st.ltime // 1000, kills=st.kills, combo=st.max_combo})
+      return
+    end
+  end
+  G.follow(P.x + 1000, P.y, st.mw * 1000, st.mh * 1000, 25)
+end
+
+function M.new(W, args)
+  math.randomseed(os.time())
+  return G.win(W, title, {title="NIGHTSHIFT - ASCII Action", class="nightshift", fps=30, hold_ms=230})
+end
+if CWM then return M end
+math.randomseed(os.time())
+G.run(title)
+
+@@ ns-ai 6267
+--lua
+-- ns-ai - NIGHTSHIFT flow-field, enemy AI, doors and thrown weapons (module of nightshift)
+return function(G, L, st, C)
+  local A = {}
+  local WEP, OCT = L.WEAPONS, L.OCT_GLYPH
+  local function abs(x) return x < 0 and -x or x end
+  local function min(a, b) return a < b and a or b end
+  local function max(a, b) return a > b and a or b end
+  local function rand(a, b) return math.random(a, b) end
+
+  function A.compute_flow()
+    local flow, mw, mh, pass = {}, st.mw, st.mh, st.pass
+    local sx, sy = st.P.x // 1000, st.P.y // 1000
+    local q, h, t = {sx + sy * mw}, 1, 1
+    flow[q[1]] = 0
+    local NX, NY = {1,-1,0,0}, {0,0,1,-1}
+    while h <= t do
+      local c = q[h] h = h + 1
+      local cx, cy, d = c % mw, c // mw, flow[c] + 1
+      for k = 1, 4 do
+        local nx, ny = cx + NX[k], cy + NY[k]
+        if nx >= 0 and nx < mw and ny >= 0 and ny < mh then
+          local ni = nx + ny * mw
+          if not flow[ni] and pass[ni] then flow[ni] = d t = t + 1 q[t] = ni end
+        end
+      end
+    end
+    st.flow = flow
+  end
+
+  local function chase(e, ang)
+    local mw, flow = st.mw, st.flow
+    local ex, ey = (e.x + 500) // 1000, (e.y + 500) // 1000
+    local best, bx, by = flow[ex + ey * mw] or 999999, ex, ey
+    local NX, NY = {1,-1,0,0}, {0,0,1,-1}
+    for k = 1, 4 do
+      local nx, ny = ex + NX[k], ey + NY[k]
+      local d = flow[nx + ny * mw]
+      if d and d < best then best, bx, by = d, nx, ny end
+    end
+    local sp = e.spd
+    if bx == ex and by == ey then return G.cos32(ang) * 2 * sp // 1000, G.sin32(ang) * sp // 1000
+    elseif bx ~= ex then return (bx > ex and 1 or -1) * 2 * sp, G.clamp((ey * 1000 - e.y) * 8, -sp, sp)
+    else return G.clamp((ex * 1000 - e.x) * 8, -2 * sp, 2 * sp), (by > ey and 1 or -1) * sp end
+  end
+
+  function A.update_enemy(e, dt)
+    e.anim = e.anim + dt
+    if e.stun > 0 then e.stun = e.stun - dt e.vx, e.vy = 0, 0 G.step_body(e, st.map, dt) return end
+    if e.burst > 0 then
+      e.bt = e.bt - dt
+      if e.bt <= 0 then
+        C.bullet(st.ebullets, e.x + 1000, e.y + 500, (e.baim + rand(-1, 1)) & 31, 26000, 12)
+        e.burst = e.burst - 1 e.bt = 100
+      end
+    end
+    local P = st.P
+    local cx, cy, pcx, pcy = e.x + 1000, e.y + 500, P.x + 1000, P.y + 500
+    local dist, ang = C.vdist(cx, cy, pcx, pcy), C.vang(cx, cy, pcx, pcy)
+    local seen = false
+    if not P.dead and dist < (e.alert and 40000 or 24000) and C.los(cx, cy, pcx, pcy) then
+      if e.alert or dist < 4000 or abs(G.angdiff32(ang, e.fa)) <= 6 then seen = true end
+    end
+    if seen and not e.alert then e.alert = true e.react = 350 end
+    if e.react > 0 then e.react = e.react - dt e.fa = ang e.vx, e.vy = 0, 0 G.step_body(e, st.map, dt) return end
+    local W, tvx, tvy = WEP[e.wp], 0, 0
+    if e.wind < 0 then e.wind = min(0, e.wind + dt) end
+    if not e.alert then
+      if e.patrol then tvx, tvy = G.cos32(e.fa) * 7, G.sin32(e.fa) * 3500 // 1000
+      else e.turn = e.turn - dt if e.turn <= 0 then e.fa = (e.fa + (rand(0,1)==0 and 8 or -8)) & 31 e.turn = rand(2000, 5000) end end
+    elseif not P.dead then
+      if W.melee then
+        if seen and dist <= W.reach - 200 then
+          e.fa = ang if e.wind >= 0 then e.wind = e.wind + dt end
+          if e.wind >= 300 then
+            C.spark(cx + G.cos32(ang) * 4, cy + G.sin32(ang) * 2, 12, 120, OCT[(C.oct(ang) + 2) & 7])
+            if dist <= W.reach + 500 then C.kill_player() end
+            e.wind = -700
+          end
+        else if e.wind > 0 then e.wind = 0 end tvx, tvy = chase(e, ang) end
+      else
+        if seen and dist < 28000 then
+          e.fa = ang if e.wind >= 0 then e.wind = e.wind + dt end
+          if e.wind >= W.ewind then
+            if W.pellets then for i = -2, 2 do C.bullet(st.ebullets, cx, cy, (ang + i) & 31, 26000, 12, 700) end
+            elseif e.wp == "smg" then e.burst, e.bt, e.baim = 3, 0, ang
+            else C.bullet(st.ebullets, cx, cy, ang, 26000, 12) end
+            C.spark(cx + G.cos32(ang) * 4, cy + G.sin32(ang) * 2, 12, 60)
+            e.wind = -W.ecd
+          end
+          if dist > 16000 then tvx, tvy = chase(e, ang) end
+        else if e.wind > 0 then e.wind = 0 end tvx, tvy = chase(e, ang) end
+      end
+    end
+    if (tvx ~= 0 or tvy ~= 0) and e.alert then e.fa = G.atan32(tvy, tvx // 2) end
+    local ox, oy = e.x, e.y
+    e.vx, e.vy = tvx, tvy
+    G.step_body(e, st.map, dt)
+    if not e.alert and e.patrol and (tvx ~= 0 or tvy ~= 0) and C.vdist(ox, oy, e.x, e.y) < 3500 * dt * 3 // 10000 then
+      e.fa = (e.fa + (rand(0, 1) == 0 and 8 or -8)) & 31
+    end
+  end
+
+  function A.update_doors()
+    for _, grp in ipairs(st.doors) do
+      if not grp.open then
+        local function hit_a(a)
+          local x0, x1, y0, y1 = a.x - 1000, a.x + a.w + 1000, a.y - 1000, a.y + a.h + 1000
+          for _, t in ipairs(grp.tiles) do
+            local tx, ty = t[1] * 1000, t[2] * 1000
+            if x0 < tx + 1000 and tx < x1 and y0 < ty + 1000 and ty < y1 then return true end
+          end
+        end
+        if hit_a(st.P) then grp.open = true
+        else for _, e in ipairs(st.enemies) do if hit_a(e) then grp.open = true break end end end
+        if grp.open then for _, t in ipairs(grp.tiles) do st.map:set(t[1], t[2], "'") end end
+      end
+    end
+  end
+
+  function A.update_thrown(dt)
+    local th = st.thrown
+    for i = #th, 1, -1 do
+      local t = th[i]
+      t.life = t.life - dt
+      local land = t.life <= 0
+      local n = max(1, (max(abs(t.vx), abs(t.vy)) * dt // 1000 + 499) // 500)
+      local sdt = dt // n
+      for _ = 1, n do
+        if land then break end
+        local ox, oy = t.x, t.y
+        t.x = t.x + t.vx * sdt // 1000 t.y = t.y + t.vy * sdt // 1000
+        if st.map:solid(t.x // 1000, t.y // 1000) then t.x, t.y = ox, oy land = true
+        else
+          for _, e in ipairs(st.enemies) do
+            if t.x >= e.x - 300 and t.x <= e.x + e.w + 300 and t.y >= e.y - 700 and t.y <= e.y + e.h + 700 then
+              e.stun = 3000 e.alert = true C.spark(e.x + 1000, e.y, 15, 200, "!") land = true break
+            end
+          end
+        end
+      end
+      if land then
+        st.items[#st.items + 1] = {x=((t.x - 500) // 1000) * 1000, y=(t.y // 1000) * 1000, wp=t.wp, ammo=t.ammo}
+        table.remove(th, i)
+      end
+    end
+  end
+
+  return A
+end
+
+@@ ns-cmb 6474
+--lua
+-- ns-cmb - NIGHTSHIFT geometry, LOS, combat, bullets and doors (module of nightshift)
+return function(G, L, st)
+  local C = {}
+  local WEP, OCT = L.WEAPONS, L.OCT_GLYPH
+  local function abs(x) return x < 0 and -x or x end
+  local function min(a, b) return a < b and a or b end
+  local function max(a, b) return a > b and a or b end
+  local function rand(a, b) return math.random(a, b) end
+  local function oct(a) return ((a + 2) & 31) // 4 end
+  C.oct = oct
+
+  local function vdist(ax, ay, bx, by)
+    local dx, dy = (bx - ax) // 2, by - ay
+    return G.isqrt(dx * dx + dy * dy)
+  end
+  local function vang(ax, ay, bx, by) return G.atan32(by - ay, (bx - ax) // 2) end
+  C.vdist, C.vang = vdist, vang
+
+  local function los(x0, y0, x1, y1)
+    local dx, dy = x1 - x0, y1 - y0
+    local n = max(1, (max(abs(dx), abs(dy)) + 499) // 500)
+    local map = st.map
+    for i = 1, n - 1 do
+      if map:bullet((x0 + dx * i // n) // 1000, (y0 + dy * i // n) // 1000) then return false end
+    end
+    return true
+  end
+  C.los = los
+
+  local function popup(x, y, txt, c) st.popups[#st.popups + 1] = {x=x, y=y, txt=txt, t=900, c=c or 14} end
+  local function spark(x, y, c, t, ch) st.particles[#st.particles + 1] = {x=x, y=y, t=t or 120, ch=ch or "*", c=c or 14} end
+  local function decal(x, y, ch, c)
+    local tx, ty = x // 1000, y // 1000
+    if st.map:solid(tx, ty) then return end
+    local dc = st.decals
+    dc[#dc + 1] = {x=tx, y=ty, ch=ch, c=c}
+    if #dc > 300 then table.remove(dc, 1) end
+  end
+  C.spark, C.decal = spark, decal
+
+  function C.bullet(list, x, y, ang, speed, color, life)
+    list[#list + 1] = {
+      x=x, y=y, vx=G.cos32(ang) * 2 * speed // 1000, vy=G.sin32(ang) * speed // 1000,
+      g=OCT[oct(ang)], c=color, life=life or 1400
+    }
+  end
+
+  function C.drop_item(x, y, wp, ammo)
+    if wp ~= "fists" then st.items[#st.items + 1] = {x=x, y=y, wp=wp, ammo=ammo or 0} end
+  end
+
+  function C.kill_player()
+    local P = st.P
+    if P.dead then return end
+    P.dead = true
+    for _ = 1, 8 do decal(P.x + rand(-2, 3) * 1000, P.y + rand(-1, 1) * 1000, "%", 4) end
+    decal(P.x, P.y, "x", 12) decal(P.x + 1000, P.y, "%", 4)
+  end
+
+  function C.kill_enemy(e, style)
+    local en = st.enemies
+    for i = #en, 1, -1 do if en[i] == e then table.remove(en, i) end end
+    st.kills = st.kills + 1
+    st.combo = st.combo_t > 0 and (st.combo + 1) or 1
+    st.combo_t = 3000
+    st.max_combo = max(st.max_combo, st.combo)
+    local base = (style == "gun") and 100 or (style == "exec" and 200 or 150)
+    local pts = base * min(st.combo, 9)
+    st.score = st.score + pts
+    popup(e.x, e.y - 1000, "+" .. pts .. (st.combo > 1 and (" x" .. st.combo) or ""), st.combo > 2 and 13 or 14)
+    for _ = 1, 7 do decal(e.x + rand(-2, 3) * 1000, e.y + rand(-1, 1) * 1000, rand(0, 1) == 0 and "%" or ";", 4) end
+    decal(e.x, e.y, "x", 12) decal(e.x + 1000, e.y, "%", 4)
+    local W = WEP[e.wp]
+    C.drop_item(e.x, e.y, e.wp, W.ammo and rand(3, 7) or 0)
+    local cx, cy = e.x + 1000, e.y + 500
+    for _, o in ipairs(en) do
+      if not o.alert and vdist(cx, cy, o.x + 1000, o.y + 500) < 18000 and los(cx, cy, o.x + 1000, o.y + 500) then
+        o.alert = true o.react = 400
+      end
+    end
+  end
+
+  function C.noise(r)
+    local P = st.P
+    local cx, cy = P.x + 1000, P.y + 500
+    for _, e in ipairs(st.enemies) do
+      if not e.alert and vdist(cx, cy, e.x + 1000, e.y + 500) < r then e.alert = true e.react = 300 end
+    end
+  end
+
+  function C.assisted_angle()
+    local P = st.P
+    local cx, cy = P.x + 1000, P.y + 500
+    local best, bd = nil, 5
+    for _, e in ipairs(st.enemies) do
+      local ex, ey = e.x + 1000, e.y + 500
+      if vdist(cx, cy, ex, ey) < 32000 then
+        local a = vang(cx, cy, ex, ey)
+        local df = abs(G.angdiff32(a, P.aim))
+        if df < bd and los(cx, cy, ex, ey) then best, bd = a, df end
+      end
+    end
+    return best or P.aim
+  end
+
+  function C.player_shot(ang)
+    local P = st.P
+    local W = WEP[P.weapon]
+    local cx, cy = P.x + 1000, P.y + 500
+    if W.pellets then
+      for i = -2, 2 do C.bullet(st.bullets, cx, cy, (ang + i) & 31, W.speed, 14, 550) end
+    else
+      local jit = (P.weapon == "smg") and rand(-1, 1) or 0
+      C.bullet(st.bullets, cx, cy, (ang + jit) & 31, W.speed, 14)
+    end
+    spark(cx + G.cos32(ang) * 4, cy + G.sin32(ang) * 2, 15, 60)
+    P.ammo = P.ammo - 1
+  end
+
+  function C.player_attack()
+    if st.cd > 0 then return end
+    local P = st.P
+    local W = WEP[P.weapon]
+    local ang = C.assisted_angle()
+    P.aim = ang
+    local cx, cy = P.x + 1000, P.y + 500
+    if W.melee then
+      st.cd = W.cd
+      spark(cx + G.cos32(ang) * W.reach * 12 // 10000, cy + G.sin32(ang) * W.reach * 6 // 10000, 15, 120, OCT[(oct(ang) + 2) & 7])
+      local en = st.enemies
+      for i = #en, 1, -1 do
+        local e = en[i]
+        local ex, ey = e.x + 1000, e.y + 500
+        if vdist(cx, cy, ex, ey) <= W.reach and abs(G.angdiff32(vang(cx, cy, ex, ey), ang)) <= 6 and los(cx, cy, ex, ey) then
+          if P.weapon == "fists" then
+            if e.stun > 0 then C.kill_enemy(e, "exec")
+            else e.stun = 2500 e.alert = true e.burst = 0 spark(ex, ey, 15, 200, "!") end
+          else C.kill_enemy(e, "melee") end
+        end
+      end
+    else
+      if P.ammo <= 0 then st.cd = 250 spark(cx, cy - 1000, 8, 200, "?") return end
+      st.cd = W.cd
+      if P.weapon == "smg" then P.burst, P.bt = 4, 0 else C.player_shot(ang) end
+      C.noise(40000)
+    end
+  end
+
+  function C.update_bullets(list, dt, mine)
+    local P = st.P
+    for i = #list, 1, -1 do
+      local b = list[i]
+      b.life = b.life - dt
+      local dead = b.life <= 0
+      local n = max(1, (max(abs(b.vx), abs(b.vy)) * dt // 1000 + 499) // 500)
+      local sdt = dt // n
+      for _ = 1, n do
+        if dead then break end
+        b.x = b.x + b.vx * sdt // 1000 b.y = b.y + b.vy * sdt // 1000
+        if st.map:bullet(b.x // 1000, b.y // 1000) then spark(b.x, b.y, 7) dead = true
+        elseif mine then
+          for _, e in ipairs(st.enemies) do
+            if b.x >= e.x - 300 and b.x <= e.x + e.w + 300 and b.y >= e.y - 700 and b.y <= e.y + e.h + 700 then
+              C.kill_enemy(e, "gun") dead = true break
+            end
+          end
+        elseif not P.dead and b.x >= P.x - 200 and b.x <= P.x + P.w + 200 and b.y >= P.y - 600 and b.y <= P.y + P.h + 600 then
+          C.kill_player() dead = true
+        end
+      end
+      if dead then table.remove(list, i) end
+    end
+  end
+
+  return C
+end
+
+@@ ns-lvl 5275
+--lua
+-- ns-lvl - NIGHTSHIFT weapons, levels, legend and logo (module of nightshift)
+local M = {}
+
+M.WEAPONS = {
+  fists   = {name="FISTS",   melee=true, reach=2000, cd=350},
+  bat     = {name="BAT",     melee=true, reach=3000, cd=500, item="B", col=14},
+  knife   = {name="KNIFE",   melee=true, reach=2400, cd=300, item="K", col=15},
+  pistol  = {name="PISTOL",  cd=250, speed=45000, ammo=9,  item="P", col=11, ewind=550, ecd=800},
+  shotgun = {name="SHOTGUN", cd=800, speed=40000, ammo=6,  item="S", col=13, ewind=750, ecd=1200, pellets=5},
+  smg     = {name="SMG",     cd=500, speed=48000, ammo=30, item="M", col=12, ewind=500, ecd=1000},
+}
+M.KIND = {b="bat", k="knife", p="pistol", s="shotgun", m="smg"}
+M.OCT_GLYPH = {[0]="-", "\\", "|", "/", "-", "\\", "|", "/"}
+
+M.LEGEND = {
+  [" "] = {solid=true, bullet=true},
+  ["#"] = {glyph="#", color=13, solid=true, bullet=true},
+  ["D"] = {glyph="+", color=6,  solid=true, bullet=true},
+  ["'"] = {glyph="/", color=6},
+  ["T"] = {glyph="=", color=6,  solid=true},
+  ["V"] = {glyph="&", color=9,  solid=true},
+  ["."] = {glyph=".", color=8},
+  [","] = {glyph=",", color=5},
+}
+
+M.LEVELS = {
+  {name="1. LOBBY JOB", w=78, h=22, par=150,
+    rooms={
+      {2,2,20,9,","},{21,2,20,9,"."},{40,2,20,9,","},
+      {2,10,58,5,"."},
+      {2,14,20,7,"."},{21,14,20,7,","},{40,14,20,7,"."},
+      {59,2,18,19,","},
+    },
+    doors={
+      {10,10,3,"h"},{29,10,3,"h"},{48,10,3,"h"},
+      {10,14,3,"h"},{29,14,3,"h"},{48,14,3,"h"},
+      {59,11,3,"v"},{59,5,2,"v"},{21,5,2,"v"},{40,5,2,"v"},
+      {21,17,2,"v"},{40,17,2,"v"},
+    },
+    props={
+      {"T",8,5,6,2},{"V",4,8,6,1},{"T",27,5,6,2},{"V",23,3,1,5},
+      {"T",46,4,8,2},{"V",56,7,2,2},{"V",4,15,1,3},{"T",12,16,4,1},
+      {"T",28,16,6,2},{"T",46,16,5,1},{"V",61,3,1,6},
+      {"T",66,8,5,2},{"T",66,13,5,2},
+    },
+    start={6,17}, exit={74,11},
+    ents={
+      {"b",15,4},{"K",33,7},{"p",36,4},{"p",44,7},{"p",53,6},
+      {"K",20,12},{"m",31,18},{"s",50,18},{"k",55,16},
+      {"p",63,5},{"P",72,14},{"m",64,17},{"p",73,6},
+    },
+    items={{"bat",15,18},{"knife",24,16},{"pistol",44,18},{"shotgun",62,10}},
+  },
+  {name="2. WAREHOUSE", w=78, h=22, par=170,
+    rooms={
+      {2,2,50,19,"."},
+      {51,2,26,7,","},{51,8,26,6,"."},{51,13,26,8,","},
+    },
+    doors={{51,4,2,"v"},{51,10,2,"v"},{51,16,2,"v"},{62,8,3,"h"},{62,13,3,"h"}},
+    props={
+      {"T",9,5,4,2},{"T",9,15,4,2},{"T",18,9,6,3},{"T",18,16,6,2},
+      {"T",28,4,4,3},{"T",28,12,6,2},{"T",36,16,5,3},{"T",38,7,4,2},
+      {"T",45,12,3,3},{"T",54,6,6,1},{"T",60,10,6,1},{"T",60,18,8,1},
+    },
+    start={4,10}, exit={74,17},
+    ents={
+      {"b",15,3},{"k",14,12},{"p",26,6},{"P",24,13},{"m",34,14},
+      {"s",42,4},{"K",44,10},{"p",60,4},{"m",70,5},{"s",58,10},
+      {"p",68,10},{"p",56,16},{"m",66,17},
+    },
+    items={{"knife",6,5},{"pistol",7,17},{"shotgun",70,11}},
+  },
+  {name="3. PENTHOUSE", w=100, h=28, par=220,
+    rooms={
+      {2,2,96,24,"."},
+      {14,8,22,13,","},{42,8,22,13,"."},{70,8,22,13,","},
+    },
+    doors={
+      {23,8,3,"h"},{23,20,3,"h"},{51,8,3,"h"},{51,20,3,"h"},
+      {79,8,3,"h"},{79,20,3,"h"},
+    },
+    props={
+      {"T",20,12,8,2},{"T",48,12,8,2},{"T",76,12,8,2},
+      {"V",5,5,6,1},{"T",38,4,3,2},{"T",66,22,3,2},{"T",8,12,3,4},
+    },
+    start={4,15}, exit={95,14},
+    ents={
+      {"p",20,4},{"P",30,5},{"K",38,7},{"p",55,4},{"P",60,23},
+      {"m",80,5},{"s",94,10},{"b",10,22},{"p",17,10},{"m",30,16},
+      {"m",45,16},{"p",58,10},{"p",60,17},{"s",73,17},{"m",86,10},{"p",85,17},
+    },
+    items={{"knife",6,20},{"pistol",4,10},{"shotgun",45,10},{"smg",73,10}},
+  },
+}
+
+function M.build(L)
+  local mw, mh, g = L.w, L.h, {}
+  for y = 0, mh - 1 do g[y] = {} for x = 0, mw - 1 do g[y][x] = " " end end
+  local function set(x, y, c) if x >= 0 and x < mw and y >= 0 and y < mh then g[y][x] = c end end
+  local function fill(x, y, w, h, c) for j = 0, h - 1 do for i = 0, w - 1 do set(x + i, y + j, c) end end end
+  for _, r in ipairs(L.rooms) do
+    local x, y, w, h = r[1], r[2], r[3], r[4]
+    fill(x, y, w, 1, "#") fill(x, y + h - 1, w, 1, "#")
+    fill(x, y, 1, h, "#") fill(x + w - 1, y, 1, h, "#")
+    fill(x + 1, y + 1, w - 2, h - 2, r[5])
+  end
+  for _, p in ipairs(L.props) do fill(p[2], p[3], p[4], p[5], p[1]) end
+  local groups = {}
+  for _, d in ipairs(L.doors) do
+    local tiles = {}
+    for i = 0, d[3] - 1 do
+      local tx = d[1] + (d[4] == "h" and i or 0)
+      local ty = d[2] + (d[4] == "v" and i or 0)
+      set(tx, ty, "D") tiles[#tiles + 1] = {tx, ty}
+    end
+    groups[#groups + 1] = {tiles = tiles, open = false}
+  end
+  local rows = {}
+  for y = 0, mh - 1 do rows[y + 1] = table.concat(g[y], "", 0, mw - 1) end
+  return rows, groups
+end
+
+local FONT = {
+  N={"#   #","##  #","# # #","#  ##","#   #"}, I={"#####","  #  ","  #  ","  #  ","#####"},
+  G={" ####","#    ","# ###","#   #"," ### "}, H={"#   #","#   #","#####","#   #","#   #"},
+  T={"#####","  #  ","  #  ","  #  ","  #  "}, S={" ####","#    "," ### ","    #","#### "},
+  F={"#####","#    ","#### ","#    ","#    "},
+}
+local function logo_rows(word)
+  local rows = {"","","","",""}
+  for i = 1, #word do
+    local gl = FONT[word:sub(i, i)]
+    for r = 1, 5 do rows[r] = rows[r] .. gl[r] .. "  " end
+  end
+  return rows
+end
+M.LOGO = logo_rows("NIGHTSHIFT")
+return M
+
+@@ ns-ui 5072
+--lua
+-- ns-ui - NIGHTSHIFT drawing, HUD, title, clear and win scenes (module of nightshift)
+return function(G, L, st, C, play, title, clear, win)
+  local WEP = L.WEAPONS
+  local function max(a, b) return a > b and a or b end
+
+  function play.draw()
+    st.map:draw()
+    local cx0, cy0, P = (G.cam.x + 500) // 1000, (G.cam.y + 500) // 1000, st.P
+    for _, d in ipairs(st.decals) do G.put(d.x - cx0, d.y - cy0, d.ch, d.c) end
+    for _, it in ipairs(st.items) do local W = WEP[it.wp] G.wput(it.x, it.y, W.item, W.col) end
+    if st.exit_on then
+      local ex, ey = st.level.exit[1] * 1000, st.level.exit[2] * 1000
+      local col = ((G.time // 333) % 2 == 0) and 10 or 2
+      G.wput(ex, ey, "X", col) G.wput(ex + 1000, ey, "X", col)
+      G.text(st.level.exit[1] - cx0 - 3, st.level.exit[2] - cy0 - 1, "EXIT", 10)
+    end
+    for _, e in ipairs(st.enemies) do
+      local spr, col
+      if e.stun > 0 then spr, col = "xx", 8
+      else
+        local o = C.oct(e.fa)
+        spr = (o==7 or o==0 or o==1) and "E>" or ((o>=3 and o<=5) and "<E" or (o==6 and "E^" or "Ev"))
+        col = e.alert and 12 or 4
+      end
+      G.sprite(e.x, e.y, {spr}, col, false, true)
+    end
+    for _, b in ipairs(st.ebullets) do G.wput(b.x, b.y, b.g, b.c) end
+    for _, b in ipairs(st.bullets) do G.wput(b.x, b.y, b.g, b.c) end
+    for _, t in ipairs(st.thrown) do G.wput(t.x, t.y, WEP[t.wp].item, 15) end
+    if P.dead then G.sprite(P.x, P.y, {"xx"}, 12, false, true)
+    else
+      G.sprite(P.x, P.y, {"@@"}, 10, false, true)
+      G.wput(P.x + 1000 + G.cos32(P.aim) * 5, P.y + G.sin32(P.aim) * 25 // 10, "+", 11)
+    end
+    for _, p in ipairs(st.particles) do G.wput(p.x, p.y, p.ch, p.c) end
+    for _, p in ipairs(st.popups) do G.text((p.x + 500) // 1000 - cx0, (p.y + 500) // 1000 - cy0 - (900 - p.t) * 3 // 1000, p.txt, p.c) end
+    local W = WEP[P.weapon]
+    G.rect(0, 0, 80, 1, " ", 7)
+    G.text(1, 0, string.format("SCORE %07d", st.score), 15)
+    if st.combo > 1 then G.text(18, 0, "COMBO x" .. st.combo .. " " .. string.rep("#", (st.combo_t + 499) // 500), 13) end
+    G.text(46, 0, string.format("LEFT %02d", #st.enemies), 12)
+    G.text(56, 0, W.name .. (W.ammo and string.format(" %02d", P.ammo) or ""), W.col or 7)
+    G.text(72, 0, "R:retry", 8)
+    G.rect(0, 24, 80, 1, " ", 7)
+    G.text(1, 24, st.exit_on and "FLOOR CLEAR - GET OUT!" or "WASD move  ARROWS aim  SPACE attack  E pick up  T throw  R retry", st.exit_on and 10 or 8)
+    G.text(66, 24, st.level.name:sub(4), 8)
+    if P.dead then
+      G.box(26, 9, 28, 7, 12) G.rect(27, 10, 26, 5, " ", 7)
+      G.center(11, "YOU DIED", 12) G.center(13, "R / ENTER - try again", 15)
+    end
+  end
+
+  function title.update()
+    if G.pressed("enter", "space") then st.base_score = 0 G.switch(play, 1)
+    elseif G.pressed("q", "esc") then G.quit() end
+  end
+  function title.draw()
+    G.sprite(5, 3, L.LOGO, ((G.time // 500) % 2 == 0) and 13 or 5)
+    G.center(10, "one hit kills. everybody. including you.", 12)
+    if (G.time // 500) % 2 == 0 then G.center(12, "PRESS SPACE / ENTER", 14) end
+    G.center(15, "WASD move    ARROWS aim    SPACE attack", 11)
+    G.center(16, "E pick up    T throw       R retry", 11)
+    G.center(17, "Punch to stun, punch again to finish. Guns are loud.", 7)
+    G.center(18, "Clear the floor, then run for the exit. Chain kills for combos.", 7)
+    G.text(1, 0, "Q - quit", 8)
+    G.line(2, 23, 30, 21, "-", 8)
+    G.text(32, 21, "@@", 10) G.text(36, 21, "- - -", 14) G.text(44, 21, "E>", 4)
+  end
+
+  function clear.load(s)
+    clear.st = s
+    local pts = (s.time < st.level.par and 1 or 0) + (s.time < st.level.par * 6 // 10 and 1 or 0) + (s.combo >= 4 and 1 or 0) + (s.combo >= 7 and 1 or 0)
+    clear.rank = ({[0]="C","B","A","S","S"})[pts]
+    clear.bonus = max(0, (st.level.par - s.time) * 10)
+    st.base_score = s.score + clear.bonus
+  end
+  function clear.update()
+    if G.pressed("enter", "space") then if st.level_i < #L.LEVELS then G.switch(play, st.level_i + 1) else G.switch(win) end
+    elseif G.pressed("esc") then G.switch(title) end
+  end
+  function clear.draw()
+    local s = clear.st
+    G.center(4, "FLOOR CLEARED", 10) G.center(6, st.level.name, 8)
+    G.center(9,  string.format("TIME       %4d s   (par %d)", s.time, st.level.par), 15)
+    G.center(10, string.format("KILLS      %4d", s.kills), 15)
+    G.center(11, string.format("BEST COMBO   x%d", s.combo), 15)
+    G.center(12, string.format("TIME BONUS %4d", clear.bonus), 15)
+    G.center(14, string.format("TOTAL  %07d", st.base_score), 14)
+    G.center(17, "RANK  " .. clear.rank, 13)
+    if (G.time // 500) % 2 == 0 then G.center(21, st.level_i < #L.LEVELS and "ENTER - next floor" or "ENTER - finish", 7) end
+  end
+
+  function win.update()
+    if G.pressed("enter", "space") then G.switch(title) elseif G.pressed("q", "esc") then G.quit() end
+  end
+  function win.draw()
+    G.center(8, "THE BUILDING IS QUIET", 13)
+    G.center(10, string.format("FINAL SCORE  %07d", st.base_score), 14)
+    G.center(13, "thanks for playing NIGHTSHIFT", 8)
+    G.center(15, "ENTER - menu     Q - quit", 7)
+  end
+end
+

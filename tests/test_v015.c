@@ -144,7 +144,7 @@ static void put16le(u8 *p, u16 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
 static void put32le(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); p[2] = (u8)(v >> 16); p[3] = (u8)(v >> 24); }
 
 int main(void) {
-    CHECK(strcmp(CRAVGOS_VERSION, "0.15.0") == 0);
+    CHECK(strcmp(CRAVGOS_VERSION, "0.16.0") == 0 || strcmp(CRAVGOS_VERSION, "0.15.0") == 0);
     CHECK(CRAVG_ABI_VERSION == 2u);
 
     kheap_init(g_heap, sizeof g_heap);

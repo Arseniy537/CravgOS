@@ -215,7 +215,20 @@ static int elf_load_path(const char *path, char *err, int err_cap) {
 static int elf_run_cli(const char *path, const char *args, const struct cravg_api *api, char *err, int err_cap) {
     int id = elf_load_path(path, err, err_cap);
     if (id < 0) return id;
-    int rc = elf_mods[id].entry(api, CRAVG_MODE_CLI, args ? args : "", 0);
+    int rc = 0;
+#ifdef ELF_CRASH_GUARD
+    guard_is_exit = 0; guard_vec = 0; guard_active = 1;
+    if (guard_save() == 0) {
+        rc = elf_mods[id].entry(api, CRAVG_MODE_CLI, args ? args : "", 0);
+        guard_active = 0;
+    } else {
+        guard_active = 0;
+        elf_scpy(err, err_cap, "native app crashed (fault isolated)");
+        rc = -100 - (int)guard_vec;
+    }
+#else
+    rc = elf_mods[id].entry(api, CRAVG_MODE_CLI, args ? args : "", 0);
+#endif
     elf_unload(id);
     return rc;
 }
@@ -224,7 +237,22 @@ static int elf_open_wm(const char *path, const char *args, const struct cravg_ap
     int id = elf_load_path(path, err, err_cap);
     if (id < 0) return id;
     struct elf_mod *m = &elf_mods[id];
-    int rc = m->entry(api, CRAVG_MODE_WM, args ? args : "", &m->desc);
+    int rc = 0;
+#ifdef ELF_CRASH_GUARD
+    guard_is_exit = 0; guard_vec = 0; guard_active = 1;
+    if (guard_save() == 0) {
+        rc = m->entry(api, CRAVG_MODE_WM, args ? args : "", &m->desc);
+        guard_active = 0;
+    } else {
+        guard_active = 0;
+        m->desc.on_close = 0;
+        elf_unload(id);
+        elf_scpy(err, err_cap, "native app crashed during init (isolated)");
+        return -1;
+    }
+#else
+    rc = m->entry(api, CRAVG_MODE_WM, args ? args : "", &m->desc);
+#endif
     if (rc != 0 || !m->desc.on_draw) {
         elf_unload(id);
         elf_scpy(err, err_cap, rc ? "app failed to open WM window" : "app has no WM on_draw");

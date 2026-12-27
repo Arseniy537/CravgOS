@@ -19,6 +19,39 @@ function G.clamp(v, a, b) return v < a and a or (v > b and b or v) end
 function G.approach(v, t, d) if v < t then return min(v + d, t) end return max(v - d, t) end
 function G.rand(a, b) return math.random(a, b) end
 
+-- 64-bit integer math helpers for top-down games (32-step angle circle 0..31, scale 1000)
+local COS32 = {[0]=1000,981,924,831,707,556,383,195,0,-195,-383,-556,-707,-831,-924,-981,
+               -1000,-981,-924,-831,-707,-556,-383,-195,0,195,383,556,707,831,924,981}
+function G.cos32(a) return COS32[a & 31] end
+function G.sin32(a) return COS32[(a - 8) & 31] end
+function G.isqrt(n)
+  if n <= 0 then return 0 end
+  local x = n
+  local y = (x + 1) // 2
+  while y < x do x = y y = (x + n // x) // 2 end
+  return x
+end
+function G.atan32(dy, dx)
+  if dx == 0 and dy == 0 then return 0 end
+  local ax, ay = abs(dx), abs(dy)
+  local q
+  if ax >= ay then
+    local r = ay * 1000 // max(1, ax)
+    q = r < 98 and 0 or (r < 303 and 1 or (r < 535 and 2 or (r < 821 and 3 or 4)))
+  else
+    local r = ax * 1000 // max(1, ay)
+    q = r < 98 and 8 or (r < 303 and 7 or (r < 535 and 6 or (r < 821 and 5 or 4)))
+  end
+  if dx < 0 and dy >= 0 then return (16 - q) & 31
+  elseif dx < 0 and dy < 0 then return (16 + q) & 31
+  elseif dx >= 0 and dy < 0 then return (32 - q) & 31 end
+  return q & 31
+end
+function G.angdiff32(a, b)
+  local d = (a - b) & 31
+  return d >= 16 and d - 32 or d
+end
+
 function G.init(o)
   o = o or {}
   S.W, S.H = o.w or 80, o.h or 25

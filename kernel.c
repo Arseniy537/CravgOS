@@ -275,10 +275,8 @@ static void mouse_byte(u8 b) {
     if (mpkt[0] & 0xC0) dx = dy = 0;
     int wheel = 0;
     if (mouse_wheel_mode) {
-        wheel = mpkt[3] & 15;
-        if (wheel & 8) wheel -= 16;
-        /* Защита от рассинхронизации на реальных тачпадах/мышах */
-        if (mpkt[3] & 0xF0) { wheel = 0; mpi = 0; }
+        int z = (signed char)mpkt[3];
+        if (z >= -15 && z <= 15) wheel = z;              /* PS/2 IntelliMouse: -1 (0xFF) = вверх, +1 (0x01) = вниз */
     }
     mxa += dx; mya -= dy;
     int ox = mx, oy = my;
@@ -295,8 +293,8 @@ static void mouse_byte(u8 b) {
     if ((bt & 1) && !(m_buttons & 1)) m_click_l = 1;
     if ((bt & 2) && !(m_buttons & 2)) m_click_r = 1;
     m_buttons = bt;
-    if (wheel) m_wheel += wheel;
-    if (gx_ok) gx_mouse_feed(dx, -dy, wheel, bt);       /* пиксельные координаты для оконного менеджера */
+    if (wheel) m_wheel += wheel;                         /* текстовый UI: +1 вниз, -1 вверх */
+    if (gx_ok) gx_mouse_feed(dx, -dy, -wheel, bt);       /* WM и ELF64: +1 вверх, -1 вниз */
 }
 static int kbc_wait_w(void) { for (u32 i = 0; i < 60000u; i++) if (!(inb(0x64) & 2)) return 1; return 0; }
 static int kbc_wait_r(void) { for (u32 i = 0; i < 60000u; i++) if (inb(0x64) & 1) return 1; return 0; }
@@ -3607,7 +3605,14 @@ static u8 *lua_vm_save_ptr(int depth) {
 #define GX_RELEASE_HOOK() (fbc_force = 1)
 #include "kheap.h"
 #include "iso9660.h"
+extern int guard_save(void);
+static volatile int guard_active = 0, guard_is_exit = 0, guard_exit_code = 0;
+static volatile u64 guard_vec = 0, guard_err = 0, guard_rip = 0, guard_cr2 = 0;
+#define GUARD_VARS_DEFINED
+#define ELF_CRASH_GUARD
 #include "elf.h"
+#include "ring3.h"
+#include "pe_loader.h"
 static int capp_iso_exists(const char *p) { u32 lba = 0, sz = 0; int id = 0; return iso_present && iso_stat(p, &lba, &sz, &id) == 0 && !id; }
 static u8 *capp_gunzip_alloc(const u8 *src, u32 slen, u32 *out_sz) {
     if (!src || slen < 18u) return 0;
@@ -4354,6 +4359,59 @@ static void cmd_wasm(char *args) {
     int rc = elf_run_cli("/bin/cravgwasm.elf", p ? p : "/share/demo.wasm", &cravg_kernel_api, err, (int)sizeof err);
     if (rc < 0 && err[0]) { puts("wasm: "); puts(err); putc('\n'); }
 }
+static u8 *compat_read_file(const char *path, u32 *sz_out) {
+    *sz_out = 0;
+    u8 *b = iso_read_alloc(path, sz_out);
+    if (b) return b;
+    int fi = fs_resolve(path);
+    if (fi >= 0 && !fsn[fi].dir && fsn[fi].size > 0 && fsdata[fi]) {
+        b = (u8 *)kmalloc(fsn[fi].size);
+        if (b) {
+            for (u32 i = 0; i < fsn[fi].size; i++) b[i] = fsdata[fi][i];
+            *sz_out = fsn[fi].size;
+        }
+    }
+    return b;
+}
+static void cmd_lxrun(char *args) {
+    char *p = tok(&args);
+    const char *path = (p && *p) ? p : "/bin/linux_hello";
+    u32 sz = 0;
+    u8 *buf = compat_read_file(path, &sz);
+    if (!buf || !sz) { puts("lxrun: file not found: "); puts(path); putc('\n'); return; }
+    char err[96]; err[0] = 0;
+    int rc = lx_exec_buf(buf, sz, path, err, (int)sizeof err);
+    kfree(buf);
+    if (rc < -99 && err[0]) { puts("lxrun: "); puts(err); puts(" (vec="); putu((u32)(-100 - rc)); puts(")\n"); }
+    else if (rc < 0 && err[0]) { puts("lxrun: "); puts(err); putc('\n'); }
+    else { puts("[lxrun exit code "); putu((u32)rc); puts("]\n"); }
+}
+static void cmd_winrun(char *args) {
+    char *p = tok(&args);
+    const char *path = (p && *p) ? p : "/bin/win_hello.exe";
+    u32 sz = 0;
+    u8 *buf = compat_read_file(path, &sz);
+    if (!buf || !sz) { puts("winrun: file not found: "); puts(path); putc('\n'); return; }
+    char err[96]; err[0] = 0;
+    int rc = pe_exec_buf(buf, sz, err, (int)sizeof err);
+    kfree(buf);
+    if (rc < 0 && err[0]) { puts("winrun: "); puts(err); putc('\n'); }
+    else { puts("[winrun exit code "); putu((u32)rc); puts("]\n"); }
+}
+static const char *exc_name(u32 v);
+static void cmd_appcrash(void) {
+    puts("Testing CrashGuard (deliberate #UD invalid opcode inside isolated block)...\n");
+    guard_is_exit = 0; guard_vec = 0; guard_active = 1;
+    if (guard_save() == 0) {
+        __asm__ volatile("ud2");
+        guard_active = 0;
+    } else {
+        guard_active = 0;
+        puts("CrashGuard RECOVERED cleanly! Fault vector=");
+        putu((u32)guard_vec);
+        puts(" ("); puts(exc_name((u32)guard_vec)); puts(") - OS stays alive!\n");
+    }
+}
 static int stor_apply_install(const char *u, const char *h, int ru, int tidx, const char *bm) {
     if (u && *u) {
         int i = 0; while (u[i] && i < 23) { cur_user[i] = u[i]; i++; } cur_user[i] = 0;
@@ -4529,6 +4587,7 @@ static void cmd_hwinfo(void) {
     if (!ata_present && !ahci_present && !iso_present) puts("RAMFS only");
     putc('\n');
     puts("Input   : PS/2 Keyboard (EN/RU) + "); puts(mouse_ok ? (mouse_wheel_mode ? "PS/2 Wheel Mouse\n" : "PS/2 Mouse\n") : "no PS/2 mouse\n");
+    puts("Isolate : "); puts(ring3_ready ? "Ring 3 (GDT+TSS+SYSCALL) + VMM(PML4) + CrashGuard + lxrun/winrun\n" : "CrashGuard\n");
 }
 static void cmd_lsblk(void) {
     puts("NAME        SIZE      FSTYPE     MOUNTPOINT\n");
@@ -4826,6 +4885,9 @@ static void run(char *line) {
     else if (streq(cmd, "isols")) cmd_isols(args);
     else if (streq(cmd, "isocat")) cmd_isocat(args);
     else if (streq(cmd, "exec")) cmd_exec(args);
+    else if (streq(cmd, "lxrun")) cmd_lxrun(args);
+    else if (streq(cmd, "winrun")) cmd_winrun(args);
+    else if (streq(cmd, "appcrash")) cmd_appcrash();
     else if (streq(cmd, "wasm")) cmd_wasm(args);
     else if (streq(cmd, "apps")) cmd_apps();
     else if (streq(cmd, "locale")) cmd_locale(args);
@@ -4945,6 +5007,18 @@ void shell_main(void) __attribute__((noreturn, used));
 void exception_handler(struct exc_frame *f) __attribute__((used, noreturn));
 void exception_handler(struct exc_frame *f) {
     static int depth;
+    if (guard_active) {
+        u64 cr2 = 0;
+        __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+        guard_vec = f->vec;
+        guard_err = f->err;
+        guard_rip = f->rip;
+        guard_cr2 = cr2;
+        guard_is_exit = 0;
+        guard_active = 0;
+        depth = 0;
+        guard_restore();
+    }
     if (++depth > 2) for (;;) __asm__ volatile("hlt");
     u64 vec = f->vec, err = f->err, rip = f->rip, cs_ = f->cs_;
     mouse_ui = 0; ms_shown = 0; http_abort = 0; tcp_state = TCP_CLOSED; tls_up = 0; ext = 0; shift = 0; mpi = 0;
@@ -4994,6 +5068,7 @@ void shell_main(void) {
 }
 void kmain(void) {
     idt_init();                                    /* первым делом: исключения больше не убивают машину */
+    ring3_init();                                  /* GDT Ring 3 + 64-bit TSS + MSR SYSCALL/SYSRET */
     cpu_enable_sse();                              /* SSE/SSE2 для нативных C/C++ ELF64 приложений */
     serial_init();
     serial_puts("CRAVGOS " CRAVGOS_VERSION " BOOT\n");

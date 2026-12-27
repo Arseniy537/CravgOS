@@ -88,9 +88,16 @@ iso_root/bin/cravgwasm.elf: apps/cravgwasm.cpp sdk/cravg_rt.o sdk/cravg_sdk.h sd
 iso_root/share/demo.wasm: tools/gen_demo_wasm.py
 	$(PYTHON) tools/gen_demo_wasm.py $@
 
-boot_iso.o: boot_iso.s cyrfont.inc
+iso_root/bin/linux_hello: tools/gen_linux_hello.py
+	$(PYTHON) tools/gen_linux_hello.py $@
+
+iso_root/bin/win_hello.exe: apps/win_hello.c
+	$(PYTHON) -c "import os; os.makedirs('iso_root/bin', exist_ok=True)"
+	gcc -m64 -Os -nostdlib -fno-stack-protector -mno-stack-arg-probe -Wl,--dynamicbase -e win_entry apps/win_hello.c -lkernel32 -o $@
+
+boot_iso.o: boot_iso.s ring3_asm.inc cyrfont.inc
 	as $< -o $@
-kernel.o: kernel.c version.h kheap.h iso9660.h cravg_abi.h elf.h capp.h audio.h acpi.h nic.h storage.h fat32.h lua.h luagfx.h gfx.h fbcon.h stas.h stas_lua_pkgs.h fs.h net.h http.h html.h crypto.h tls.h image.h cyrfont.h
+kernel.o: kernel.c version.h kheap.h iso9660.h cravg_abi.h elf.h ring3.h pe_loader.h capp.h audio.h acpi.h nic.h storage.h fat32.h lua.h luagfx.h gfx.h fbcon.h stas.h stas_lua_pkgs.h fs.h net.h http.h html.h crypto.h tls.h image.h cyrfont.h
 	gcc $(CFLAGS) -c $< -o $@
 # Lua-пакеты из stas-repo/ встраиваются в ядро для офлайн-режима (stas repo offline)
 stas_lua_pkgs.h: tools/stas_embed.py $(wildcard stas-repo/*.stp)
@@ -106,7 +113,7 @@ cravgos.elf: boot_iso.o kernel.o linker_iso.ld
 	$(PYTHON) -c "import subprocess,re; h=subprocess.check_output(['objdump','-h','$@'],text=True); m={n:int(sz,16)+int(vma,16) for n,sz,vma in re.findall(r'\.(\w+)\s+([0-9a-f]+)\s+([0-9a-f]+)',h)}; assert m['bss']<0x90000 and m['bigbss']<0x900000, f'section overflow: {m}'"
 cravgos.img: cravgos.elf
 	objcopy -O binary -R .bigbss -R .reloc $< $@
-cravgos.iso: cravgos.img mkiso.py bootx64.efi $(NATIVE_APPS) iso_root/share/fonts.cfp iso_root/share/demo.wasm
+cravgos.iso: cravgos.img mkiso.py bootx64.efi $(NATIVE_APPS) iso_root/share/fonts.cfp iso_root/share/demo.wasm iso_root/bin/linux_hello iso_root/bin/win_hello.exe
 	$(PYTHON) mkiso.py cravgos.img $@ bootx64.efi --tree iso_root
 
 # Альтернатива: через GRUB (нужны grub-mkrescue, xorriso)
@@ -116,7 +123,7 @@ grub: cravgos.bin
 	mkdir -p isodir/boot/grub && cp cravgos.bin isodir/boot/
 	printf 'set timeout=0\nmenuentry "Cravgos (x86_64)" {\n  multiboot /boot/cravgos.bin\n  boot\n}\n' > isodir/boot/grub/grub.cfg
 	grub-mkrescue -o cravgos-grub.iso isodir
-boot.o: boot.s
+boot.o: boot.s ring3_asm.inc
 	as $< -o $@
 
 test: $(NATIVE_APPS) cravgos.iso

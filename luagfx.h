@@ -716,7 +716,23 @@ static int lua_ext(int id, struct lval *a, int n) {
         lint mid, sf, dw, dh;
         if (!arg_i(a, n, 0, &mid) || !arg_i(a, n, 1, &sf) || !arg_i(a, n, 2, &dw) || !arg_i(a, n, 3, &dh)) return 0;
         if (mid >= 0 && mid < ELF_MAX_MODS && elf_mods[mid].active && elf_mods[mid].is_wm && elf_mods[mid].desc.on_draw) {
+#ifdef ELF_CRASH_GUARD
+            guard_is_exit = 0; guard_vec = 0; guard_active = 1;
+            if (guard_save() == 0) {
+                elf_mods[mid].desc.on_draw(elf_mods[mid].desc.state, (int)sf, (int)dw, (int)dh);
+                guard_active = 0;
+            } else {
+                guard_active = 0;
+                elf_mods[mid].desc.on_close = 0;
+                elf_unload((int)mid);
+                gx_target((int)sf); gx_clip(0, 0, (int)dw, (int)dh);
+                gx_fill(0, 0, (int)dw, (int)dh, 0x2B1111, 255);
+                gx_text(12, 12, "App crashed (fault isolated by CrashGuard)", 42, 0xFF8888, 1);
+                return 0;
+            }
+#else
             elf_mods[mid].desc.on_draw(elf_mods[mid].desc.state, (int)sf, (int)dw, (int)dh);
+#endif
             gx_target((int)sf); gx_clip(0, 0, (int)dw, (int)dh);
         }
         return 0;
@@ -726,8 +742,19 @@ static int lua_ext(int id, struct lval *a, int n) {
         if (!arg_i(a, n, 0, &mid)) return 0;
         dt = arg_io(a, n, 1, 16); if (L.err) return 0;
         int chg = 0;
-        if (mid >= 0 && mid < ELF_MAX_MODS && elf_mods[mid].active && elf_mods[mid].is_wm && elf_mods[mid].desc.on_tick)
+        if (mid >= 0 && mid < ELF_MAX_MODS && elf_mods[mid].active && elf_mods[mid].is_wm && elf_mods[mid].desc.on_tick) {
+#ifdef ELF_CRASH_GUARD
+            guard_is_exit = 0; guard_vec = 0; guard_active = 1;
+            if (guard_save() == 0) {
+                chg = elf_mods[mid].desc.on_tick(elf_mods[mid].desc.state, (u32)(dt > 0 ? dt : 0));
+                guard_active = 0;
+            } else {
+                guard_active = 0; elf_mods[mid].desc.on_close = 0; elf_unload((int)mid); chg = 1;
+            }
+#else
             chg = elf_mods[mid].desc.on_tick(elf_mods[mid].desc.state, (u32)(dt > 0 ? dt : 0));
+#endif
+        }
         return ret1(lbool_v(chg != 0));
     }
     if (id == N_KEY) {

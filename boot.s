@@ -244,4 +244,5 @@ fbinfo:  .space 32            # пиксельный режим при загр�
 .global romfont
 romfont: .space 4096
 
+.include "ring3_asm.inc"
 .include "cyrfont.inc"
