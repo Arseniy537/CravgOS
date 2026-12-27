@@ -256,7 +256,7 @@ int main(void) {
     static u8 gx_arena[16u * 1024u * 1024u];
     static u32 lfb[1024 * 768];
 
-    CHECK(strcmp(CRAVGOS_VERSION, "0.17.0") == 0 || strcmp(CRAVGOS_VERSION, "0.16.0") == 0 || strcmp(CRAVGOS_VERSION, "0.15.0") == 0 || strcmp(CRAVGOS_VERSION, "0.14.0") == 0 || strcmp(CRAVGOS_VERSION, "0.13.0") == 0);
+    CHECK(strcmp(CRAVGOS_VERSION, "0.18.0") == 0 || strcmp(CRAVGOS_VERSION, "0.17.0") == 0 || strcmp(CRAVGOS_VERSION, "0.16.0") == 0 || strcmp(CRAVGOS_VERSION, "0.15.0") == 0 || strcmp(CRAVGOS_VERSION, "0.14.0") == 0 || strcmp(CRAVGOS_VERSION, "0.13.0") == 0);
     kheap_init(heap_arena, sizeof heap_arena);
     fs_set_alloc(kmalloc, krealloc, kfree);
     img_set_alloc(kmalloc, kfree);

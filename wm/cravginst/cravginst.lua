@@ -12,7 +12,7 @@ function M.new(W, args)
   w = 600, h = 440, minw = 480, minh = 320,
   bg = 0x0f141d, pan = 0x161d29, bar = 0x1c2536, acc = 0x1793d1, grn = 0x478061, fg = 0xdbe6f2, dim = 0x7b8ea8,
   user_i = UI.input("user"), host_i = UI.input("cravgos"), foc = 0,
-  ru = 1, fmt = true, prof_i = 1, boot_wm = true, th_i = 1,
+  ru = 1, fmt = true, prof_i = 1, boot_wm = true, wm_i = 1, th_i = 1,
   step = 0, prog = 0, done = false, status = "Arch/Void style setup: configure targets and click Install", hits = {}
  }
  function c:start_install()
@@ -36,9 +36,11 @@ function M.new(W, args)
   elseif self.step == 3 then
    local p = PROFS[self.prof_i]
    if os.install_pkg then
-    if p ~= "Minimal" then os.install_pkg("cravgwm") os.install_pkg("cravgplay") end
+    if p ~= "Minimal" then os.install_pkg("cravgwm") os.install_pkg("cravgplay") if self.wm_i == 2 then os.install_pkg("cravgcanvas") end end
     if p == "Full" then os.install_pkg("luaide") os.install_pkg("tetris") os.install_pkg("calendar") end
    end
+   if not fs.exists("/etc") then fs.mkdir("/etc") end
+   fs.write("/etc/wm.conf", self.wm_i == 2 and "cravgcanvas\n" or "cravgwm\n")
    self.status = "[3/4] Installed " .. p .. " profile packages"
    self.prog, self.step = 82, 4
   elseif self.step == 4 then
@@ -104,8 +106,9 @@ function M.new(W, args)
   btn(lx + 10, y, lw - 20, 20, "Profile: " .. PROFS[self.prof_i], 0x293548, function() self.prof_i = (self.prof_i % #PROFS) + 1 end)
   y = y + 24
   local bx2 = lx + 10
-  bx2 = btn(bx2, y, 134, 20, "Boot: " .. (self.boot_wm and "wmboot" or "textboot"), self.boot_wm and 0x1d4ed8 or 0x334155, function() self.boot_wm = not self.boot_wm end)
-  btn(bx2, y, math.max(80, lw - 156), 20, "Theme: " .. THEMES[self.th_i], 0x293548, function() self.th_i = (self.th_i % #THEMES) + 1 end)
+  bx2 = btn(bx2, y, 114, 20, "Boot:" .. (self.boot_wm and "wm" or "text"), self.boot_wm and 0x1d4ed8 or 0x334155, function() self.boot_wm = not self.boot_wm end)
+  bx2 = btn(bx2, y, 108, 20, "WM:" .. (self.wm_i == 2 and "Canvas" or "Classic"), self.wm_i == 2 and 0x0f766e or 0x293548, function() self.wm_i = 3 - self.wm_i end)
+  btn(bx2, y, math.max(66, lw - 246), 20, THEMES[self.th_i], 0x293548, function() self.th_i = (self.th_i % #THEMES) + 1 end)
 
   local ry = ly + 8
   gfx.text(rx + 8, ry, "/etc/fstab", self.acc) ry = ry + 18

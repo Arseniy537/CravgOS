@@ -1794,7 +1794,8 @@ static void page_viewer(const char *title) {
 }
 
 #define BR_HIST 12
-static char br_url[256], br_hist[BR_HIST][256], br_status[100];
+static char br_url[256], br_status[100];
+static char br_hist[BR_HIST][256] XBSS;
 static int br_hn, br_top, br_focus, br_hover, br_dirty;
 static struct hres br_res;
 static u8 http_data[262144] XBSS;
@@ -2054,7 +2055,8 @@ static void browse(const char *start) {
 struct pane { int cwd, sel, top; };
 static struct pane pn[2];
 static u8 fm_mark[FS_MAXN];
-static int fm_act, fm_lst[2][FS_MAXN + 1], fm_n[2];
+static int fm_act, fm_n[2];
+static int fm_lst[2][FS_MAXN + 1] XBSS;
 static char fm_msg[96];
 static u32 fm_click_t;
 static int fm_click_p = -1, fm_click_i = -1;
@@ -3612,6 +3614,7 @@ static volatile u64 guard_vec = 0, guard_err = 0, guard_rip = 0, guard_cr2 = 0;
 #define GUARD_VARS_DEFINED
 #define ELF_CRASH_GUARD
 #include "elf.h"
+static int gx_mx, gx_my, gx_mb;
 #include "ring3.h"
 #include "pe_loader.h"
 static int capp_iso_exists(const char *p) { u32 lba = 0, sz = 0; int id = 0; return iso_present && iso_stat(p, &lba, &sz, &id) == 0 && !id; }
@@ -4592,7 +4595,7 @@ static void cmd_hwinfo(void) {
     if (!ata_present && !ahci_present && !iso_present) puts("RAMFS only");
     putc('\n');
     puts("Input   : PS/2 Keyboard (EN/RU) + "); puts(mouse_ok ? (mouse_wheel_mode ? "PS/2 Wheel Mouse\n" : "PS/2 Mouse\n") : "no PS/2 mouse\n");
-    puts("Isolate : "); puts(ring3_ready ? "Ring 3 Preempt (PIT IRQ0 100Hz + clone/futex + 4L VMM/mmap + POSIX/UDP) + CrashGuard\n" : "CrashGuard\n");
+    puts("Isolate : "); puts(ring3_ready ? "Ring 3 Preempt + 4L VMM/mmap + ELF64 .so/dlopen + SDL2 + CrashGuard\n" : "CrashGuard\n");
 }
 static void cmd_lsblk(void) {
     puts("NAME        SIZE      FSTYPE     MOUNTPOINT\n");
@@ -4698,52 +4701,75 @@ static void cmd_mkfs(char *args) {
     if (mkfs_ata() == 0) { puts("Formatted "); puts(a); puts(ata_present ? " as CravgFS v2.\n" : " (RAMFS staging; no ATA HDD).\n"); }
     else puts("mkfs: disk write error\n");
 }
-static void cmd_installer(void) {
-    static const char *const profs[3] = { "Desktop (cravgwm + cravgplay)", "Full (+ luaide + kvak)", "Minimal CLI" };
-    int prof = 0, boot_wm = 1, fmt_ata = ata_present, do_fstab = 1, ru = kbd_ru, tidx = theme_index(), sel = 0;
+static void cmd_installer_ex(int first_run) {
+    static const char *const profs[3] = { "Desktop (WM + Apps)", "Full (+Games/IDE)", "Minimal CLI" };
+    int prof = 0, boot_wm = 1, wm_idx = 0, fmt_ata = ata_present, do_fstab = 1, ru = kbd_ru, tidx = theme_index(), sel = 0;
+    { char cur_wm[24]; wm_get_default(cur_wm, sizeof cur_wm); if (streq(cur_wm, "cravgcanvas")) wm_idx = 1; }
     color = 0x1F; clear(); cursor_hide();
+    int dirty = 1;
     for (;;) {
-        fill_rect(0, 0, W, H, 0x17);
-        draw_box(2, 1, W - 4, H - 2, 0x1F, 1);
-        put_str_at(5, 1, " CravgOS " CRAVGOS_VERSION " Installer [Arch/Void Style] ", 0x3F);
-        put_str_at(5, 3, "Use Up/Down to select, Enter/Space to change, Tab/I to Install, Q to Quit", 0x1B);
+        if (dirty) {
+            dirty = 0;
+            fill_rect(0, 0, W, H, 0x17);
+            draw_box(2, 1, W - 4, H - 2, 0x1F, 1);
+            put_str_at(5, 1, first_run ? " CravgOS " CRAVGOS_VERSION " First-Run Installer [Arch/Void Style] "
+                                       : " CravgOS " CRAVGOS_VERSION " Installer [Arch/Void Style] ", 0x3F);
+            put_str_at(5, 3, "Up/Down:Select  Enter/Space:Change  I:Install  Esc/Q:Live Shell", 0x1B);
 
-        const char *items[8] = {
-            "1. Keyboard  : ", "2. Identity  : ", "3. ATA/Mount : ", "4. Write fstab:",
-            "5. Profile   : ", "6. Boot mode : ", "7. Theme     : ", ">>> INSTALL CRAVGOS TO SYSTEM <<<"
-        };
-        for (int i = 0; i < 8; i++) {
-            u8 at = (i == sel) ? 0x30 : (i == 7 ? 0x1E : 0x1F);
-            fill_rect(5, 5 + i * 2, W - 10, 1, at);
-            put_str_at(6, 5 + i * 2, items[i], at);
-            if (i == 0) put_str_at(22, 5 + i * 2, ru ? "ru (JCUKEN)" : "en (US)", at);
-            else if (i == 1) { put_str_at(22, 5 + i * 2, cur_user, at); put_str_at(22 + slen(cur_user), 5 + i * 2, "@", at); put_str_at(23 + slen(cur_user), 5 + i * 2, cur_host, at); }
-            else if (i == 2) put_str_at(22, 5 + i * 2, ata_present ? (fmt_ata ? "/dev/ata0 -> /mnt [mkfs CravgFS v2]" : "/dev/ata0 keep") : "RAMFS staging (no ATA HDD)", at);
-            else if (i == 3) put_str_at(22, 5 + i * 2, do_fstab ? "Generate /etc/fstab + mount /mnt" : "Keep existing", at);
-            else if (i == 4) put_str_at(22, 5 + i * 2, profs[prof], at);
-            else if (i == 5) put_str_at(22, 5 + i * 2, boot_wm ? "Graphical (wmboot + cravgwm)" : "Text Console (textboot)", at);
-            else if (i == 6) put_str_at(22, 5 + i * 2, themes[tidx].name, at);
+            const char *items[9] = {
+                "1. Keyboard  : ", "2. Identity  : ", "3. Window Mgr: ", "4. ATA/Mount : ",
+                "5. Write fstab:", "6. Profile   : ", "7. Boot mode : ", "8. Theme     : ",
+                ">>> INSTALL CRAVGOS TO SYSTEM <<<"
+            };
+            for (int i = 0; i < 9; i++) {
+                int row = (i < 8) ? (5 + i + (i >= 4 ? 1 : 0)) : 16;
+                u8 at = (i == sel) ? 0x30 : (i == 8 ? 0x1E : 0x1F);
+                fill_rect(5, row, W - 10, 1, at);
+                put_str_at(6, row, items[i], at);
+                if (i == 0) put_str_at(22, row, ru ? "ru (JCUKEN)" : "en (US)", at);
+                else if (i == 1) { put_str_at(22, row, cur_user, at); put_str_at(22 + slen(cur_user), row, "@", at); put_str_at(23 + slen(cur_user), row, cur_host, at); }
+                else if (i == 2) put_str_at(22, row, wm_idx == 1 ? "cravgcanvas (Infinite 2D Canvas + Zoom)" : "cravgwm (Classic Openbox Floating)", at);
+                else if (i == 3) put_str_at(22, row, ata_present ? (fmt_ata ? "/dev/ata0 -> /mnt [mkfs CravgFS v3]" : "/dev/ata0 keep") : "RAMFS Live staging (no ATA HDD)", at);
+                else if (i == 4) put_str_at(22, row, do_fstab ? "Generate /etc/fstab + mount /mnt" : "Keep existing", at);
+                else if (i == 5) put_str_at(22, row, profs[prof], at);
+                else if (i == 6) put_str_at(22, row, boot_wm ? "Graphical (wmboot + selected WM)" : "Text Console (textboot)", at);
+                else if (i == 7) put_str_at(22, row, themes[tidx].name, at);
+            }
+            put_str_at(5, 19, "Tip: Switch WM anytime via 'wm cravgcanvas', 'wm cravgwm' or Settings.", 0x1B);
+            put_str_at(5, H - 3, "Preview /etc/fstab: ramfs -> / , /dev/ata0 -> /mnt (cravgfs3)", 0x1B);
+            fbc_sync();
         }
-        put_str_at(5, H - 3, "Preview /etc/fstab: ramfs -> / , /dev/ata0 -> /mnt (cravgfs2)", 0x1B);
-        fbc_sync();
         int k = key_poll();
         if (k < 0) { delay_ms(16); continue; }
+        dirty = 1;
         if (k == 27 || k == 'q' || k == 'Q') break;
-        if (k == K_UP) sel = (sel + 7) % 8;
-        else if (k == K_DOWN) sel = (sel + 1) % 8;
-        else if (k == 'i' || k == 'I' || ((k == 10 || k == 32) && sel == 7)) {
-            fill_rect(5, 20, W - 10, 3, 0x1F);
-            put_str_at(6, 20, "Installing CravgOS " CRAVGOS_VERSION " (/etc/fstab, /mnt, configs, bundles)...", 0x1E);
+        if (k == K_UP) sel = (sel + 8) % 9;
+        else if (k == K_DOWN) sel = (sel + 1) % 9;
+        else if (k == 'i' || k == 'I' || ((k == 10 || k == 32) && sel == 8)) {
+            fill_rect(5, 18, W - 10, 4, 0x1F);
+            put_str_at(6, 18, "Installing CravgOS " CRAVGOS_VERSION " (/etc/wm.conf, /etc/fstab, WM bundles)...", 0x1E);
             fbc_sync();
+            char sink[64];
+            cap_buf = sink; cap_n = 0; cap_max = (int)sizeof sink - 1;
             if (fmt_ata && ata_present) mkfs_ata();
             if (do_fstab) { fstab_write_default(ata_present || ata_formatted); mount_dev("/dev/ata0", "/mnt"); }
+            wm_set_default(wm_idx == 1 ? "cravgcanvas" : "cravgwm");
             stor_apply_install(cur_user, cur_host, ru, tidx, boot_wm ? "wm" : "text");
             if (prof <= 1) {
-                static const char *const wm_list[] = { "cravgwm", "cravgbar", "cravgbg", "cravgrun", "cravgterm", "cravgfm", "cravgedit", "cravgpaint", "cravgweb", "cravgplay", "cravginst", "cravgconf", "cravgtask", "cwm-doc" };
-                for (unsigned p = 0; p < sizeof wm_list / sizeof wm_list[0]; p++) stor_install_pkg(wm_list[p]);
+                static const char *const wm_list[] = {
+                    "cravgwm", "cravgcanvas", "cravgbar", "cravgbg", "cravgrun", "cravgterm",
+                    "cravgfm", "cravgedit", "cravgpaint", "cravgweb", "cravgplay", "cravginst", "cravgconf", "cravgtask", "cwm-doc"
+                };
+                stas_wm_offline(wm_list, (unsigned)(sizeof wm_list / sizeof wm_list[0]));
             }
-            if (prof == 1) { stor_install_pkg("luaide"); stor_install_pkg("kvak"); }
-            put_str_at(6, 21, "DONE! Installed cleanly. Press R to Reboot or any key to exit.", 0x1A);
+            if (prof == 1) {
+                static const char *const ext_list[] = { "luaide", "glyphe", "kvak", "nightshift", "blockfire" };
+                stas_wm_offline(ext_list, (unsigned)(sizeof ext_list / sizeof ext_list[0]));
+            }
+            write_text("/etc/installed", "1\n", 0);
+            if (ata_present) disk_save();
+            cap_buf = 0; cap_n = 0; cap_max = 0;
+            put_str_at(6, 20, "DONE! Installed cleanly. Press R to Reboot or any key for Shell.", 0x1A);
             fbc_sync();
             int k2 = -1;
             while ((k2 = key_poll()) < 0) delay_ms(16);
@@ -4760,15 +4786,17 @@ static void cmd_installer(void) {
                 char h[32]; readline(h, sizeof h);
                 if (h[0]) { int i = 0; while (h[i] && i < 23) { cur_host[i] = h[i]; i++; } cur_host[i] = 0; }
                 cursor_hide();
-            } else if (sel == 2) fmt_ata ^= 1;
-            else if (sel == 3) do_fstab ^= 1;
-            else if (sel == 4) prof = (prof + 1) % 3;
-            else if (sel == 5) boot_wm ^= 1;
-            else if (sel == 6) tidx = (tidx + 1) % NTHEMES;
+            } else if (sel == 2) wm_idx ^= 1;
+            else if (sel == 3) fmt_ata ^= 1;
+            else if (sel == 4) do_fstab ^= 1;
+            else if (sel == 5) prof = (prof + 1) % 3;
+            else if (sel == 6) boot_wm ^= 1;
+            else if (sel == 7) tidx = (tidx + 1) % NTHEMES;
         }
     }
     color = th->base; clear(); cursor_show();
 }
+static void cmd_installer(void) { cmd_installer_ex(0); }
 static char last_cmd[32];
 static void run(char *line) {
     char *cmd = line;
@@ -5337,24 +5365,15 @@ void kmain(void) {
     putc('\n');
     fbc_force = 1;
     fbc_sync();
-    if (!setup_done) {
-        puts("First run: press 's' for Setup Wizard, or Enter to continue (3s)... ");
-        int start_setup = 0;
-        u32 t0 = now_ms();
-        while (now_ms() - t0 < 3000) {
-            int k = key_poll();
-            if (k == 's' || k == 'S') { start_setup = 1; break; }
-            if (k >= 0) break;
-            __asm__ volatile("pause");
-        }
+    if (!setup_done && fs_resolve("/etc/installed") < 0) {
+        cmd_installer_ex(1);
+        setup_done = 1;
+        welcome();
         putc('\n');
-        if (start_setup) {
-            setup_wizard();
-            welcome();
-            putc('\n');
-        } else {
-            puts("Tip: you can run 'setup' anytime to personalize CravgOS.\n\n");
-        }
+        if (nic_ok) { puts("network: "); puts(nic_driver_name()); puts("  ip "); putip(nip); putc('\n'); }
+        if (iso_present) { puts("cdrom  : ISO9660 "); puts(iso_vol_id); puts("  -  try 'wm', 'wm cravgcanvas', 'lxrun /bin/sdl2_game'\n\n"); }
+        fbc_force = 1;
+        fbc_sync();
     }
     shell_main();
 }

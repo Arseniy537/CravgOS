@@ -565,7 +565,7 @@ static struct {
     char host[128];
     u32 ip;
     u32 ts;
-} ha_dns_cache[HA_DNS_CACHE_SZ];
+} ha_dns_cache[HA_DNS_CACHE_SZ] XBSS;
 static int ha_dns_cache_next;
 
 static u32 ha_dns_cache_get(const char *host) {

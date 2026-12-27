@@ -1,0 +1,468 @@
+--stas-bundle
+@@ cravgcanvas 2729
+--lua
+--needs cravgwm
+--members ccv-cam ccv-loop
+-- cravgcanvas - Infinite 2D Zoomable Canvas Window Manager for CravgOS 0.18.0
+if CCV then return CCV end
+local W = {}
+CCV = W
+CWM = W
+local sw, sh = gfx.init()
+if not sw then print("cravgcanvas: " .. tostring(sh)) return end
+W.sw, W.sh = sw, sh
+W.apps, W.logs = {}, {}
+W.is_canvas = true
+function W.log(m)
+  W.logs[#W.logs + 1] = {tostring(m), os.ms()}
+  if #W.logs > 4 then table.remove(W.logs, 1) end
+  W.dirty = true
+end
+function W.damage() W.dirty = true end
+function W.damage_all()
+  W.dirty = true
+  for _, w in ipairs(W.wins or {}) do w.fdirty = true w.cdirty = true end
+end
+
+local BASE = {"cwm-util", "cwm-xml", "cwm-xmlf", "cwm-conf", "cwm-win", "cwm-wops", "cwm-deco", "cwm-act", "cwm-ui"}
+for _, m in ipairs(BASE) do dofile("/apps/" .. m)(W) end
+dofile("/apps/ccv-cam")(W)
+dofile("/apps/ccv-loop")(W)
+
+function W.spawn(name, args)
+  if os.perf then
+    local p = os.perf()
+    if p and p.lua_max and p.lua_used and p.lua_used * 10 > p.lua_max * 8 then collectgarbage() end
+  end
+  local mod = W.apps[name]
+  if not mod then
+    if not fs.exists("/apps/" .. name) then W.log("not installed: " .. name) return end
+    local ok, m = pcall(dofile, "/apps/" .. name)
+    if not ok or type(m) ~= "table" or not m.new then W.log(name .. ": " .. tostring(m)) collectgarbage() return end
+    W.apps[name], mod = m, m
+  end
+  if mod.single then
+    for _, w in ipairs(W.wins) do
+      if w.c.app == name then W.raise(w) W.focus_win(w) W.cam.focus_win(w) return w end
+    end
+  end
+  local ok, c = pcall(mod.new, W, args or "")
+  if not ok or not c then W.log(name .. ": " .. tostring(c)) collectgarbage() return end
+  c.app, c.class = name, c.class or name
+  local ok2, w = pcall(W.add, c)
+  if not ok2 or not w then W.log(name .. " add: " .. tostring(w)) collectgarbage() return end
+  -- Позиционируем новое окно в центре текущего вида бесконечного холста (со смещением каскада)
+  if not w.kind then
+    local n = 0
+    for _, v in ipairs(W.wins) do if not v.kind then n = n + 1 end end
+    local fw, fh = W.fsize(w)
+    local cx, cy = W.cam.s2w(W.sw // 2, (W.sh + 28) // 2)
+    local off = ((n - 1) % 6) * 34
+    w.x = cx - fw // 2 + off
+    w.y = cy - fh // 2 + off
+    W.dirty = true
+  end
+  return w
+end
+
+W.conf.load()
+W.mkcursor()
+W.mx, W.my = gfx.mouse()
+W.dirty = true
+
+-- Стартовое расположение на бесконечном холсте: Терминал и Файлы рядом для наглядности
+W.spawn("cravgterm")
+local w2 = W.spawn("cravgfm")
+if w2 then w2.x = 690 w2.y = 80 end
+W.cam.fit_all()
+
+W.ccv_run()
+W.quit = true
+CCV = nil
+CWM = nil
+gfx.close()
+
+@@ ccv-cam 7213
+--lua
+-- ccv-cam - Infinite 2D camera, blueprint grid, zoom HUD bar and live minimap (module of cravgcanvas)
+return function(W)
+  local U = W.u
+  local HUD_H = 28
+  local MM_W, MM_H = 172, 114
+  local C = {x = -40, y = -20, z = 100, hud_h = HUD_H, hits = {}, mm = nil}
+  W.cam = C
+
+  function C.w2s(wx, wy)
+    return (wx - C.x) * C.z // 100, HUD_H + ((wy - C.y) * C.z // 100)
+  end
+  function C.s2w(sx, sy)
+    return C.x + (sx * 100) // C.z, C.y + ((sy - HUD_H) * 100) // C.z
+  end
+  function C.zoom_at(nz, psx, psy)
+    nz = U.clamp(nz, 25, 200)
+    if nz == C.z then return end
+    local wx, wy = C.s2w(psx, psy)
+    C.z = nz
+    C.x = wx - (psx * 100) // C.z
+    C.y = wy - ((psy - HUD_H) * 100) // C.z
+    W.dirty = true
+  end
+  function C.reset()
+    C.x, C.y, C.z = -20, -10, 100
+    W.dirty = true
+  end
+  function C.focus_win(w)
+    if not w or w.kind then return end
+    local fw, fh = W.fsize(w)
+    local vw, vh = (W.sw * 100) // C.z, ((W.sh - HUD_H) * 100) // C.z
+    C.x = w.x + fw // 2 - vw // 2
+    C.y = w.y + fh // 2 - vh // 2
+    W.dirty = true
+  end
+  function C.fit_all()
+    local x1, y1, x2, y2
+    for _, w in ipairs(W.wins) do
+      if not w.kind and not w.closed and not w.icon then
+        local fw, fh = W.fsize(w)
+        x1 = x1 and math.min(x1, w.x) or w.x
+        y1 = y1 and math.min(y1, w.y) or w.y
+        x2 = x2 and math.max(x2, w.x + fw) or (w.x + fw)
+        y2 = y2 and math.max(y2, w.y + fh) or (w.y + fh)
+      end
+    end
+    if not x1 then C.reset() return end
+    local bw, bh = math.max(200, x2 - x1 + 100), math.max(150, y2 - y1 + 100)
+    local zx = (W.sw * 100) // bw
+    local zy = ((W.sh - HUD_H) * 100) // bh
+    C.z = U.clamp(math.min(zx, zy), 25, 115)
+    local vw, vh = (W.sw * 100) // C.z, ((W.sh - HUD_H) * 100) // C.z
+    C.x = (x1 + x2) // 2 - vw // 2
+    C.y = (y1 + y2) // 2 - vh // 2
+    W.dirty = true
+  end
+
+  function C.draw_grid()
+    gfx.fill(0, HUD_H, W.sw, W.sh - HUD_H, 0x0b1120)
+    local step = C.z >= 65 and 100 or 200
+    local major = 400
+    local wx0, wy0 = C.s2w(0, HUD_H)
+    local wx1, wy1 = C.s2w(W.sw, W.sh)
+    local gx = (wx0 // step) * step
+    while gx <= wx1 do
+      local sx = (gx - C.x) * C.z // 100
+      if sx >= 0 and sx < W.sw then
+        local col = gx == 0 and 0x2b4c7e or (gx % major == 0 and 0x162238 or 0x101a2e)
+        gfx.fill(sx, HUD_H, 1, W.sh - HUD_H, col)
+      end
+      gx = gx + step
+    end
+    local gy = (wy0 // step) * step
+    while gy <= wy1 do
+      local sy = HUD_H + ((gy - C.y) * C.z // 100)
+      if sy >= HUD_H and sy < W.sh then
+        local col = gy == 0 and 0x2b4c7e or (gy % major == 0 and 0x162238 or 0x101a2e)
+        gfx.fill(0, sy, W.sw, 1, col)
+      end
+      gy = gy + step
+    end
+    local ox, oy = C.w2s(0, 0)
+    if ox >= 0 and ox < W.sw - 40 and oy >= HUD_H and oy < W.sh - 16 then
+      gfx.text(ox + 4, oy + 2, "(0,0)", 0x3b6096)
+    end
+  end
+
+  local function hbtn(x, y, bw, lbl, bg, fn)
+    gfx.fill(x, y, bw, 20, bg)
+    local tw = gfx.textw and gfx.textw(lbl, 1) or (#lbl * 8)
+    gfx.text(x + (bw - tw) // 2, y + 2, lbl, 0xffffff)
+    C.hits[#C.hits + 1] = {x, y, bw, 20, fn}
+    return x + bw + 4
+  end
+
+  function C.draw_hud()
+    C.hits = {}
+    gfx.fill(0, 0, W.sw, HUD_H, 0x131b2e)
+    gfx.fill(0, HUD_H - 1, W.sw, 1, 0x2a5caa)
+    local x = 6
+    gfx.text(x, 6, "CANVAS", 0x38bdf8)
+    x = x + 56
+    x = hbtn(x, 4, 48, "Apps", 0x1e3a5f, function() W.run("cravgnative /bin/cravgstore.elf") end)
+    x = hbtn(x, 4, 46, "Term", 0x1e3a5f, function() W.spawn("cravgterm") end)
+    x = hbtn(x, 4, 40, "Web",  0x1e3a5f, function() W.run("cravgnative /bin/liteweb.elf") end)
+    x = hbtn(x, 4, 52, "Files",0x1e3a5f, function() W.spawn("cravgfm") end)
+    x = hbtn(x, 4, 44, "Edit", 0x1e3a5f, function() W.spawn("cravgedit") end)
+    x = hbtn(x, 4, 50, "Paint",0x1e3a5f, function() W.spawn("cravgpaint") end)
+    x = hbtn(x, 4, 46, "Conf", 0x1e3a5f, function() W.spawn("cravgconf") end)
+
+    -- Правая зона: управление зумом, фит, координаты и выход
+    local rx = W.sw - 340
+    rx = hbtn(rx, 4, 24, "-", 0x26344d, function() C.zoom_at(C.z - 15, W.sw // 2, (W.sh + HUD_H) // 2) end)
+    rx = hbtn(rx, 4, 48, tostring(C.z) .. "%", 0x2a5caa, function() C.zoom_at(100, W.sw // 2, (W.sh + HUD_H) // 2) end)
+    rx = hbtn(rx, 4, 24, "+", 0x26344d, function() C.zoom_at(C.z + 15, W.sw // 2, (W.sh + HUD_H) // 2) end)
+    rx = hbtn(rx, 4, 38, "Fit", 0x1f4e5f, function() C.fit_all() end)
+    rx = hbtn(rx, 4, 42, "0,0", 0x26344d, function() C.reset() end)
+    local coord = tostring(C.x) .. "," .. tostring(C.y)
+    gfx.text(rx + 2, 6, U.fit(coord, 88), 0x94a3b8)
+    hbtn(W.sw - 48, 4, 42, "Exit", 0x7f1d1d, function() W.quit = true end)
+  end
+
+  function C.draw_minimap()
+    local mx0, my0 = W.sw - MM_W - 10, W.sh - MM_H - 10
+    local vw, vh = (W.sw * 100) // C.z, ((W.sh - HUD_H) * 100) // C.z
+    local bx1, by1, bx2, by2 = C.x, C.y, C.x + vw, C.y + vh
+    for _, w in ipairs(W.wins) do
+      if not w.kind and not w.closed and not w.icon then
+        local fw, fh = W.fsize(w)
+        bx1, by1 = math.min(bx1, w.x), math.min(by1, w.y)
+        bx2, by2 = math.max(bx2, w.x + fw), math.max(by2, w.y + fh)
+      end
+    end
+    bx1, by1, bx2, by2 = bx1 - 150, by1 - 150, bx2 + 150, by2 + 150
+    local bw, bh = math.max(1, bx2 - bx1), math.max(1, by2 - by1)
+    C.mm = {x = mx0, y = my0, w = MM_W, h = MM_H, bx1 = bx1, by1 = by1, bw = bw, bh = bh}
+
+    gfx.fill(mx0, my0, MM_W, MM_H, 0x0d1424, 225)
+    gfx.fill(mx0, my0, MM_W, 1, 0x2a5caa)
+    gfx.fill(mx0, my0 + MM_H - 1, MM_W, 1, 0x2a5caa)
+    gfx.fill(mx0, my0, 1, MM_H, 0x2a5caa)
+    gfx.fill(mx0 + MM_W - 1, my0, 1, MM_H, 0x2a5caa)
+    gfx.text(mx0 + 4, my0 + 2, "MINIMAP", 0x64748b)
+
+    local pad = 16
+    local iw, ih = MM_W - 8, MM_H - pad - 4
+    for _, w in ipairs(W.wins) do
+      if not w.kind and not w.closed and not w.icon then
+        local fw, fh = W.fsize(w)
+        local rx = mx0 + 4 + ((w.x - bx1) * iw) // bw
+        local ry = my0 + pad + ((w.y - by1) * ih) // bh
+        local rw = math.max(4, (fw * iw) // bw)
+        local rh = math.max(3, (fh * ih) // bh)
+        gfx.fill(rx, ry, rw, rh, w == W.focus and 0x38bdf8 or 0x2563eb, 210)
+      end
+    end
+    local vx = mx0 + 4 + ((C.x - bx1) * iw) // bw
+    local vy = my0 + pad + ((C.y - by1) * ih) // bh
+    local vrw = math.max(6, (vw * iw) // bw)
+    local vrh = math.max(4, (vh * ih) // bh)
+    gfx.fill(vx, vy, vrw, 1, 0xfacc15)
+    gfx.fill(vx, vy + vrh - 1, vrw, 1, 0xfacc15)
+    gfx.fill(vx, vy, 1, vrh, 0xfacc15)
+    gfx.fill(vx + vrw - 1, vy, 1, vrh, 0xfacc15)
+  end
+
+  function C.click_hud(sx, sy)
+    if sy < HUD_H then
+      for _, h in ipairs(C.hits) do
+        if U.inside(sx, sy, h[1], h[2], h[3], h[4]) then h[5]() return true end
+      end
+      return true
+    end
+    local m = C.mm
+    if m and U.inside(sx, sy, m.x, m.y, m.w, m.h) then
+      local wx = m.bx1 + ((sx - m.x - 4) * m.bw) // math.max(1, m.w - 8)
+      local wy = m.by1 + ((sy - m.y - 16) * m.bh) // math.max(1, m.h - 20)
+      local vw, vh = (W.sw * 100) // C.z, ((W.sh - HUD_H) * 100) // C.z
+      C.x, C.y = wx - vw // 2, wy - vh // 2
+      W.dirty = true
+      return true
+    end
+    return false
+  end
+end
+
+@@ ccv-loop 7448
+--lua
+-- ccv-loop - Zoom-aware rendering, hit-testing, panning and main loop (module of cravgcanvas)
+return function(W)
+  local U, C = W.u, W.cam
+  local ARROW = {"X","XX","X.X","X..X","X...X","X....X","X.....X","X......X","X.......X","X........X","X.....XXXXX","X..X..X","X.X X..X","XX  X..X","X    X..X","     X..X","      X..X","      X..X","       XX"}
+
+  function W.mkcursor()
+    W.cur = gfx.surface(12, 19)
+    if not W.cur then return end
+    gfx.target(W.cur)
+    for y, row in ipairs(ARROW) do
+      for x = 1, #row do
+        local ch = row:sub(x, x)
+        if ch == "X" then gfx.raw(x - 1, y - 1, 1, 1, 0xFF000000) elseif ch == "." then gfx.raw(x - 1, y - 1, 1, 1, 0xFFFFFFFF) end
+      end
+    end
+    gfx.target(0)
+  end
+
+  function W.move(w, x, y) w.x, w.y = x, y W.dirty = true end
+  function W.pick(sx, sy)
+    if sy < C.hud_h then return nil, "HUD" end
+    local wx, wy = C.s2w(sx, sy)
+    for i = #W.wins, 1, -1 do
+      local w = W.wins[i]
+      if not w.kind and not w.closed and not w.icon then
+        local fw, fh = W.fsize(w)
+        if U.inside(wx, wy, w.x, w.y, fw, fh) then
+          return w, W.deco.hit(w, wx - w.x, wy - w.y), wx - w.x, wy - w.y
+        end
+      end
+    end
+    return nil, "Root", wx, wy
+  end
+
+  local drag, cap = nil, nil
+  local function client_mouse(w, ev, t, b)
+    if not w or w.closed or not w.c or not w.c.mouse then return end
+    local wx, wy = C.s2w(ev.x, ev.y)
+    local bd, th = W.mets(w)
+    local ok, res = pcall(w.c.mouse, w.c, {t = t, x = wx - w.x - bd, y = wy - w.y - bd - th, btn = b or 0, mods = ev.mods, wheel = ev.wheel})
+    if ok and res then w.cdirty = true W.dirty = true end
+  end
+
+  local function on_key(ev)
+    local k, m = ev.base or ev.key, ev.mods
+    if k == 8 and m == 6 then W.quit = true return end                 -- Ctrl+Alt+BackSpace
+    if (m & 2) ~= 0 then                                               -- Ctrl+... управление холстом
+      if k == 61 or k == 43 then C.zoom_at(C.z + 15, W.sw // 2, (W.sh + C.hud_h) // 2) return end
+      if k == 45 then C.zoom_at(C.z - 15, W.sw // 2, (W.sh + C.hud_h) // 2) return end
+      if k == 48 then C.reset() return end
+      if k == 102 or k == 70 then C.fit_all() return end
+    end
+    if (m & 4) ~= 0 then                                               -- Alt+Стрелки панорамирование
+      local ps = (80 * 100) // C.z
+      if k == 259 then C.x = C.x - ps W.dirty = true return end
+      if k == 260 then C.x = C.x + ps W.dirty = true return end
+      if k == 257 then C.y = C.y - ps W.dirty = true return end
+      if k == 258 then C.y = C.y + ps W.dirty = true return end
+    end
+    if (m & 8) ~= 0 and k == 10 then W.spawn("cravgterm") return end
+    local f = W.focus
+    if f and not f.closed and f.c and f.c.key then
+      local ok, res = pcall(f.c.key, f.c, ev.key, m, ev)
+      if ok and res then f.cdirty = true W.dirty = true end
+    end
+  end
+
+  local function on_mouse(ev)
+    W.mx, W.my = ev.x, ev.y
+    W.dirty = true
+    if drag then
+      if ev.up ~= 0 or ev.btn == 0 or (drag.w and drag.w.closed) then drag = nil return end
+      if drag.k == "pan" then
+        C.x = drag.cx - ((ev.x - drag.sx) * 100) // C.z
+        C.y = drag.cy - ((ev.y - drag.sy) * 100) // C.z
+      elseif drag.k == "move" then
+        local wx, wy = C.s2w(ev.x, ev.y)
+        W.move(drag.w, wx - drag.ox, wy - drag.oy)
+      end
+      return
+    end
+    if ev.wheel ~= 0 then
+      local w, ctx = W.pick(ev.x, ev.y)
+      if ctx == "Root" or (ev.mods & 2) ~= 0 or not w then
+        C.zoom_at(C.z + (ev.wheel > 0 and 15 or -15), ev.x, ev.y)
+        return
+      end
+      if ctx == "Client" then client_mouse(w, ev, "wheel", 0) end
+      return
+    end
+    if (ev.down & 6) ~= 0 then                                         -- ПКМ или СКМ: панорамировать холст
+      local w, ctx = W.pick(ev.x, ev.y)
+      if (ev.down & 4) ~= 0 or ctx == "Root" or not w then
+        drag = {k = "pan", sx = ev.x, sy = ev.y, cx = C.x, cy = C.y}
+        return
+      end
+    end
+    if (ev.down & 1) ~= 0 then
+      if C.click_hud(ev.x, ev.y) then return end
+      if (ev.mods & 4) ~= 0 then drag = {k = "pan", sx = ev.x, sy = ev.y, cx = C.x, cy = C.y} return end
+      local w, ctx = W.pick(ev.x, ev.y)
+      if not w then drag = {k = "pan", sx = ev.x, sy = ev.y, cx = C.x, cy = C.y} return end
+      W.raise(w) W.focus_win(w)
+      if ctx == "Close" then W.close(w) return end
+      if ctx == "Iconify" then W.iconify(w) return end
+      if ctx == "Maximize" then C.focus_win(w) return end
+      if ctx == "Titlebar" or ctx == "Top" or ctx == "Frame" then
+        local wx, wy = C.s2w(ev.x, ev.y)
+        drag = {k = "move", w = w, ox = wx - w.x, oy = wy - w.y}
+        return
+      end
+      if ctx == "Client" then cap = w client_mouse(w, ev, "down", 1) end
+    elseif (ev.up & 1) ~= 0 then
+      if cap then client_mouse(cap, ev, "up", 1) cap = nil end
+    elseif ev.dx ~= 0 or ev.dy ~= 0 then
+      local t = cap
+      if not t then local w, ctx = W.pick(ev.x, ev.y) if ctx == "Client" then t = w end end
+      if t then client_mouse(t, ev, "move", 0) end
+    end
+  end
+
+  local function render()
+    for _, w in ipairs(W.wins) do
+      if not w.kind and not w.closed and not w.icon and (w.cdirty or w.fdirty) then
+        if w.cdirty and w.c.draw and w.cs then
+          gfx.target(w.cs) gfx.clip()
+          pcall(w.c.draw, w.c, w.cs, w.cw, w.ch)
+          gfx.target(0) gfx.clip()
+        end
+        w.cdirty = false
+        if w.fs and w.cs then pcall(W.deco.draw, w) end
+        w.fdirty = false
+        W.dirty = true
+      end
+    end
+    if not W.dirty then return end
+    W.dirty = false
+    gfx.target(0) gfx.clip(0, 0, W.sw, W.sh)
+    C.draw_grid()
+    gfx.clip(0, C.hud_h, W.sw, W.sh - C.hud_h)
+    for _, w in ipairs(W.wins) do
+      if not w.kind and not w.closed and not w.icon and w.fs then
+        local fw, fh = W.fsize(w)
+        local sx, sy = C.w2s(w.x, w.y)
+        local sw2, sh2 = math.max(8, (fw * C.z) // 100), math.max(8, (fh * C.z) // 100)
+        if sx + sw2 > 0 and sx < W.sw and sy + sh2 > C.hud_h and sy < W.sh then
+          if C.z == 100 then gfx.blit(w.fs, sx, sy) else gfx.scale(w.fs, sx, sy, sw2, sh2) end
+        end
+      end
+    end
+    gfx.clip(0, 0, W.sw, W.sh)
+    C.draw_hud()
+    C.draw_minimap()
+    if #W.logs > 0 then
+      local now, ly = os.ms(), C.hud_h + 4
+      for _, l in ipairs(W.logs) do
+        if now - l[2] < 10000 then
+          gfx.fill(6, ly, #l[1] * 8 + 8, 16, 0x450a0a, 220)
+          gfx.text(10, ly, l[1], 0xfca5a5)
+          ly = ly + 18
+        end
+      end
+    end
+    if W.cur then gfx.blit(W.cur, W.mx, W.my, 255) end
+    gfx.flip(0, 0, W.sw, W.sh)
+  end
+
+  function W.ccv_run()
+    local last = os.ms()
+    while not W.quit do
+      local ev, n = gfx.poll(), 0
+      while ev and n < 64 do
+        pcall(ev.type == "key" and on_key or on_mouse, ev)
+        n = n + 1
+        ev = gfx.poll()
+      end
+      local now = os.ms()
+      local dt = now - last
+      last = now
+      for _, w in ipairs(W.wins) do
+        if not w.kind and not w.closed and w.c and w.c.tick then
+          local ok, chg = pcall(w.c.tick, w.c, dt)
+          if ok and chg then w.cdirty = true W.dirty = true end
+        end
+      end
+      if type(native) == "table" and native.take_launch then
+        local lc = native.take_launch()
+        if lc then W.run(lc) end
+      end
+      render()
+    end
+  end
+end
+

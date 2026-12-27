@@ -24,6 +24,8 @@
 #define R3_PIE_BASE    0x0000555555554000ULL
 #define R3_MMAP_BASE   0x00007F0000000000ULL
 #define R3_MMAP_LIMIT  0x00007F7FFFFFFFFFULL
+#define R3_SO_BASE     0x00007F8000000000ULL
+#define R3_SHIM_BASE   0x00007FE000000000ULL
 #define R3_STACK_TOP   0x00007FFFFFF00000ULL
 #define R3_STACK_PAGES 16u
 #define R3_BRK_BASE    0x00600000ULL
@@ -33,6 +35,41 @@
 #define R3_MAX_FDS     64
 #define R3_MAX_SOCKS   16
 #define R3_MAX_PIPES   8
+#define R3_MAX_SO      16
+
+/* Динамические теги и релокации ELF64 (x86_64) */
+#define LX_DT_NEEDED    1
+#define LX_DT_PLTRELSZ  2
+#define LX_DT_HASH      4
+#define LX_DT_STRTAB    5
+#define LX_DT_SYMTAB    6
+#define LX_DT_STRSZ     10
+#define LX_DT_SYMENT    11
+#define LX_DT_JMPREL    23
+#define LX_R_X86_64_64        1u
+#define LX_R_X86_64_GLOB_DAT  6u
+#define LX_R_X86_64_JUMP_SLOT 7u
+
+struct r3_elf64_sym {
+    u32 st_name;
+    u8  st_info;
+    u8  st_other;
+    u16 st_shndx;
+    u64 st_value;
+    u64 st_size;
+};
+
+struct r3_so {
+    int used;
+    int is_virtual;
+    char name[64];
+    u64 base;
+    u64 symtab_va;
+    u64 strtab_va;
+    u64 strsz;
+    u32 nsyms;
+};
+struct r3_sdl_state;
 #define R3_UDP_QCAP    16
 #define R3_UDP_PKTMAX  1472
 #define R3_PIPE_SZ     4096
@@ -253,6 +290,8 @@ struct r3_proc {
     struct r3_fd     *fds;     /* [R3_MAX_FDS] */
     struct r3_sock   *socks;   /* [R3_MAX_SOCKS] */
     struct r3_pipe   *pipes;   /* [R3_MAX_PIPES] */
+    struct r3_so     *sos;     /* [R3_MAX_SO] */
+    struct r3_sdl_state *sdl;  /* SDL2 shim state */
 };
 
 static struct r3_proc r3_cur XBSS;
@@ -388,6 +427,9 @@ static int r3_va_ok(u64 addr, u64 len) {
     return 1;
 }
 
+static void r3_sdl_free(struct r3_sdl_state *st);
+static u64  r3_sdl_state_sizeof(void);
+
 /* Динамический 4-уровневый VMM: PML4 -> PDPT -> PD -> PT -> 4KB Page */
 static int r3_vmm_create(struct r3_proc *pr) {
     for (unsigned i = 0; i < sizeof(*pr); i++) ((u8 *)pr)[i] = 0;
@@ -399,7 +441,9 @@ static int r3_vmm_create(struct r3_proc *pr) {
     pr->fds     = (struct r3_fd *)kcalloc(R3_MAX_FDS, sizeof(struct r3_fd));
     pr->socks   = (struct r3_sock *)kcalloc(R3_MAX_SOCKS, sizeof(struct r3_sock));
     pr->pipes   = (struct r3_pipe *)kcalloc(R3_MAX_PIPES, sizeof(struct r3_pipe));
-    if (!pr->pml4 || !pr->pdpt || !pr->pd0 || !pt4 || !pr->threads || !pr->fds || !pr->socks || !pr->pipes) {
+    pr->sos     = (struct r3_so *)kcalloc(R3_MAX_SO, sizeof(struct r3_so));
+    pr->sdl     = (struct r3_sdl_state *)kcalloc(1, r3_sdl_state_sizeof());
+    if (!pr->pml4 || !pr->pdpt || !pr->pd0 || !pt4 || !pr->threads || !pr->fds || !pr->socks || !pr->pipes || !pr->sos || !pr->sdl) {
         if (pt4) kfree_aligned(pt4);
         if (pr->pd0) kfree_aligned(pr->pd0);
         if (pr->pdpt) kfree_aligned(pr->pdpt);
@@ -408,6 +452,8 @@ static int r3_vmm_create(struct r3_proc *pr) {
         if (pr->fds) kfree(pr->fds);
         if (pr->socks) kfree(pr->socks);
         if (pr->pipes) kfree(pr->pipes);
+        if (pr->sos) kfree(pr->sos);
+        if (pr->sdl) kfree(pr->sdl);
         for (unsigned i = 0; i < sizeof(*pr); i++) ((u8 *)pr)[i] = 0;
         return -1;
     }
@@ -606,11 +652,254 @@ static void r3_vmm_destroy(struct r3_proc *pr) {
         }
         kfree_aligned(pr->pml4);
     }
+    if (pr->sdl)     { r3_sdl_free(pr->sdl); kfree(pr->sdl); }
+    if (pr->sos)     kfree(pr->sos);
     if (pr->threads) kfree(pr->threads);
     if (pr->fds)     kfree(pr->fds);
     if (pr->socks)   kfree(pr->socks);
     if (pr->pipes)   kfree(pr->pipes);
     for (unsigned i = 0; i < sizeof(*pr); i++) ((u8 *)pr)[i] = 0;
+}
+
+#include "sdl2_shim.h"
+static u64 r3_sdl_state_sizeof(void) { return sizeof(struct r3_sdl_state); }
+
+/* ---------- Динамический загрузчик ELF64 (.so, DT_NEEDED, PLT/GOT, dlopen/dlsym) ---------- */
+static int r3_substr(const char *hay, const char *ndl) {
+    if (!hay || !ndl) return 0;
+    int nl = r3_slen(ndl);
+    for (int i = 0; hay[i]; i++) {
+        int ok = 1;
+        for (int j = 0; j < nl; j++) if (hay[i + j] != ndl[j]) { ok = 0; break; }
+        if (ok) return 1;
+    }
+    return 0;
+}
+
+/* Генерирует 16-байтный трамплин в пользовательской странице R3_SHIM_BASE для вызова shim_id из Ring 3 */
+static u64 r3_shim_trampoline(struct r3_proc *pr, u32 sid) {
+    if (!pr || sid == 0 || sid >= 128u) return 0;
+    u64 va = R3_SHIM_BASE + (u64)sid * 32ULL;
+    u64 imm = ((u64)sid << 32) | (u64)LX_SYS_SHIM;
+    u8 stub[16] = {
+        0x49, 0x89, 0xCA,                               /* movq %rcx, %r10 */
+        0x48, 0xB8,                                     /* movabsq $imm, %rax */
+        (u8)(imm), (u8)(imm >> 8), (u8)(imm >> 16), (u8)(imm >> 24),
+        (u8)(imm >> 32), (u8)(imm >> 40), (u8)(imm >> 48), (u8)(imm >> 56),
+        0x0F, 0x05,                                     /* syscall */
+        0xC3                                            /* ret */
+    };
+    if (r3_vmm_copy_to_user(pr, va, stub, sizeof stub) < 0) return 0;
+    return va;
+}
+
+static u64 r3_so_find_sym(struct r3_proc *pr, struct r3_so *so, const char *name) {
+    if (!so || !so->used || so->is_virtual || !so->symtab_va || !so->strtab_va) return 0;
+    u32 max_n = so->nsyms ? so->nsyms : 256u;
+    if (max_n > 2048u) max_n = 2048u;
+    for (u32 i = 1; i < max_n; i++) {
+        struct r3_elf64_sym sym;
+        if (r3_copy_from_user(pr, &sym, so->symtab_va + (u64)i * 24ULL, 24) < 0) break;
+        if (sym.st_shndx == 0 || sym.st_value == 0) continue;
+        char sn[96];
+        if (r3_copy_str_from_user(pr, sn, sizeof sn, so->strtab_va + sym.st_name) < 0) continue;
+        if (r3_streq(sn, name)) return so->base + sym.st_value;
+    }
+    return 0;
+}
+
+static u64 r3_dyn_resolve_sym(struct r3_proc *pr, const char *name) {
+    if (!pr || !name || !name[0]) return 0;
+    if (pr->sos) {
+        for (int i = 0; i < R3_MAX_SO; i++) {
+            u64 v = r3_so_find_sym(pr, &pr->sos[i], name);
+            if (v) return v;
+        }
+    }
+    u32 sid = r3_shim_lookup_id(name);
+    if (sid) return r3_shim_trampoline(pr, sid);
+    return 0;
+}
+
+static int r3_dyn_relocate_obj(struct r3_proc *pr, u64 load_bias, u64 dyn_va, u64 dyn_sz);
+
+static u8 *r3_load_so_bytes(const char *name, u32 *out_sz) {
+    *out_sz = 0;
+    char cand[3][160];
+    r3_scpy(cand[0], sizeof cand[0], name);
+    int k = 0; cand[1][0] = 0;
+    const char *p1 = "/lib/"; while (*p1) cand[1][k++] = *p1++;
+    for (int i = 0; name[i] && k < 158; i++) cand[1][k++] = name[i];
+    cand[1][k] = 0;
+    k = 0; cand[2][0] = 0;
+    const char *p2 = "/bin/"; while (*p2) cand[2][k++] = *p2++;
+    for (int i = 0; name[i] && k < 158; i++) cand[2][k++] = name[i];
+    cand[2][k] = 0;
+    for (int c = 0; c < 3; c++) {
+        int fi = fs_resolve(cand[c]);
+        if (fi >= 0 && !fsn[fi].dir && fsn[fi].size > 0 && fsdata[fi]) {
+            u8 *b = (u8 *)kmalloc(fsn[fi].size);
+            if (b) {
+                for (u32 i = 0; i < fsn[fi].size; i++) b[i] = fsdata[fi][i];
+                *out_sz = fsn[fi].size;
+                return b;
+            }
+        }
+        if (iso_present) {
+            u8 *b = iso_read_alloc(cand[c], out_sz);
+            if (b) return b;
+        }
+    }
+    return 0;
+}
+
+static long long r3_dyn_dlopen(struct r3_proc *pr, const char *name) {
+    if (!pr || !pr->sos || !name || !name[0]) return 0;
+    /* Проверяем, не загружена ли уже */
+    for (int i = 0; i < R3_MAX_SO; i++) {
+        if (pr->sos[i].used && r3_streq(pr->sos[i].name, name)) return (long long)(i + 1);
+    }
+    int slot = -1;
+    for (int i = 0; i < R3_MAX_SO; i++) if (!pr->sos[i].used) { slot = i; break; }
+    if (slot < 0) return 0;
+
+    /* Виртуальные системные библиотеки (SDL2 / libdl / libc / libpthread / libm) */
+    if (r3_substr(name, "libSDL2") || r3_substr(name, "libdl") ||
+        r3_substr(name, "libc.so") || r3_substr(name, "libpthread") || r3_substr(name, "libm.so")) {
+        pr->sos[slot].used = 1;
+        pr->sos[slot].is_virtual = 1;
+        r3_scpy(pr->sos[slot].name, sizeof pr->sos[slot].name, name);
+        return (long long)(slot + 1);
+    }
+
+    /* Загружаем реальный ELF64 .so с RAMFS или ISO9660 */
+    u32 sz = 0;
+    u8 *buf = r3_load_so_bytes(name, &sz);
+    if (!buf || sz < sizeof(struct elf64_ehdr)) { if (buf) kfree(buf); return 0; }
+    const struct elf64_ehdr *eh = (const struct elf64_ehdr *)buf;
+    if (eh->e_ident[0] != 0x7F || eh->e_ident[1] != 'E' || eh->e_ident[2] != 'L' || eh->e_ident[3] != 'F' ||
+        eh->e_ident[4] != ELFCLASS64 || eh->e_machine != EM_X86_64) {
+        kfree(buf); return 0;
+    }
+
+    u64 base = R3_SO_BASE + (u64)slot * 0x01000000ULL;
+    u64 dyn_va = 0, dyn_sz = 0;
+    for (u16 i = 0; i < eh->e_phnum; i++) {
+        const struct elf64_phdr *ph = (const struct elf64_phdr *)(buf + eh->e_phoff + (u64)i * eh->e_phentsize);
+        if (ph->p_type == PT_DYNAMIC) { dyn_va = base + ph->p_vaddr; dyn_sz = ph->p_memsz; continue; }
+        if (ph->p_type != PT_LOAD || ph->p_memsz == 0) continue;
+        if (ph->p_filesz > ph->p_memsz || ph->p_offset + ph->p_filesz > sz) { kfree(buf); return 0; }
+        if (r3_vmm_copy_to_user(pr, base + ph->p_vaddr, buf + ph->p_offset, ph->p_filesz) < 0 ||
+            (ph->p_memsz > ph->p_filesz && r3_vmm_copy_to_user(pr, base + ph->p_vaddr + ph->p_filesz, 0, ph->p_memsz - ph->p_filesz) < 0)) {
+            kfree(buf); return 0;
+        }
+    }
+    kfree(buf);
+
+    struct r3_so *so = &pr->sos[slot];
+    so->used = 1; so->is_virtual = 0; so->base = base;
+    r3_scpy(so->name, sizeof so->name, name);
+
+    /* Извлекаем DT_SYMTAB / DT_STRTAB / DT_HASH для экспорта символов */
+    if (dyn_va && dyn_sz >= 16) {
+        u64 sym_v = 0, str_v = 0, hash_v = 0;
+        for (u64 p = 0; p + 16 <= dyn_sz; p += 16) {
+            struct elf64_dyn d;
+            if (r3_copy_from_user(pr, &d, dyn_va + p, 16) < 0 || d.d_tag == DT_NULL) break;
+            if (d.d_tag == LX_DT_SYMTAB) sym_v = d.d_val;
+            else if (d.d_tag == LX_DT_STRTAB) str_v = d.d_val;
+            else if (d.d_tag == LX_DT_STRSZ) so->strsz = d.d_val;
+            else if (d.d_tag == LX_DT_HASH) hash_v = d.d_val;
+        }
+        if (sym_v) so->symtab_va = (sym_v >= base) ? sym_v : (base + sym_v);
+        if (str_v) so->strtab_va = (str_v >= base) ? str_v : (base + str_v);
+        if (hash_v) {
+            u64 hva = (hash_v >= base) ? hash_v : (base + hash_v);
+            u32 hhdr[2] = {0, 0};
+            if (r3_copy_from_user(pr, hhdr, hva, 8) == 0) so->nsyms = hhdr[1];
+        } else if (so->strtab_va > so->symtab_va) {
+            so->nsyms = (u32)((so->strtab_va - so->symtab_va) / 24ULL);
+        }
+        r3_dyn_relocate_obj(pr, base, dyn_va, dyn_sz);
+    }
+    return (long long)(slot + 1);
+}
+
+static u64 r3_dyn_dlsym(struct r3_proc *pr, long long handle, const char *sym) {
+    if (!pr || !sym || !sym[0]) return 0;
+    if (handle >= 1 && handle <= R3_MAX_SO && pr->sos) {
+        struct r3_so *so = &pr->sos[handle - 1];
+        if (so->used && !so->is_virtual) {
+            u64 v = r3_so_find_sym(pr, so, sym);
+            if (v) return v;
+        }
+    }
+    return r3_dyn_resolve_sym(pr, sym);
+}
+
+static void r3_apply_rela_table(struct r3_proc *pr, u64 load_bias, u64 rva, u64 rsz, u64 rent, u64 symtab, u64 strtab) {
+    if (!rva || !rsz || rent < 24) return;
+    for (u64 off = 0; off + 24 <= rsz; off += rent) {
+        struct elf64_rela r;
+        if (r3_copy_from_user(pr, &r, rva + off, 24) < 0) break;
+        u32 rtype = (u32)(r.r_info & 0xFFFFFFFFULL);
+        u32 symi  = (u32)(r.r_info >> 32);
+        if (rtype == R_X86_64_RELATIVE) {
+            u64 val = load_bias + (u64)r.r_addend;
+            r3_copy_to_user(pr, load_bias + r.r_offset, &val, 8);
+        } else if (rtype == LX_R_X86_64_GLOB_DAT || rtype == LX_R_X86_64_JUMP_SLOT || rtype == LX_R_X86_64_64) {
+            if (!symtab || !strtab) continue;
+            struct r3_elf64_sym sym;
+            if (r3_copy_from_user(pr, &sym, symtab + (u64)symi * 24ULL, 24) < 0) continue;
+            char sn[96];
+            if (r3_copy_str_from_user(pr, sn, sizeof sn, strtab + sym.st_name) < 0) continue;
+            u64 target = r3_dyn_resolve_sym(pr, sn);
+            if (!target && sym.st_shndx != 0) target = load_bias + sym.st_value;
+            if (target) {
+                if (rtype == LX_R_X86_64_64) target += (u64)r.r_addend;
+                r3_copy_to_user(pr, load_bias + r.r_offset, &target, 8);
+            }
+        }
+    }
+}
+
+static int r3_dyn_relocate_obj(struct r3_proc *pr, u64 load_bias, u64 dyn_va, u64 dyn_sz) {
+    if (!dyn_va || dyn_sz < 16) return 0;
+    u64 rela_off = 0, rela_sz = 0, rela_ent = 24;
+    u64 jmprel = 0, pltrelsz = 0;
+    u64 symtab = 0, strtab = 0;
+    u64 needed[8]; int n_need = 0;
+
+    for (u64 p = 0; p + 16 <= dyn_sz; p += 16) {
+        struct elf64_dyn d;
+        if (r3_copy_from_user(pr, &d, dyn_va + p, 16) < 0 || d.d_tag == DT_NULL) break;
+        if (d.d_tag == DT_RELA) rela_off = d.d_val;
+        else if (d.d_tag == DT_RELASZ) rela_sz = d.d_val;
+        else if (d.d_tag == DT_RELAENT && d.d_val) rela_ent = d.d_val;
+        else if (d.d_tag == LX_DT_JMPREL) jmprel = d.d_val;
+        else if (d.d_tag == LX_DT_PLTRELSZ) pltrelsz = d.d_val;
+        else if (d.d_tag == LX_DT_SYMTAB) symtab = d.d_val;
+        else if (d.d_tag == LX_DT_STRTAB) strtab = d.d_val;
+        else if (d.d_tag == LX_DT_NEEDED && n_need < 8) needed[n_need++] = d.d_val;
+    }
+    if (symtab && symtab < load_bias) symtab += load_bias;
+    if (strtab && strtab < load_bias) strtab += load_bias;
+    /* Сначала загружаем все DT_NEEDED зависимости */
+    for (int i = 0; i < n_need && strtab; i++) {
+        char lib[96];
+        if (r3_copy_str_from_user(pr, lib, sizeof lib, strtab + needed[i]) >= 0) {
+            r3_dyn_dlopen(pr, lib);
+        }
+    }
+    if (rela_off && rela_sz) {
+        u64 rva = (rela_off >= load_bias) ? rela_off : (load_bias + rela_off);
+        r3_apply_rela_table(pr, load_bias, rva, rela_sz, rela_ent, symtab, strtab);
+    }
+    if (jmprel && pltrelsz) {
+        u64 jva = (jmprel >= load_bias) ? jmprel : (load_bias + jmprel);
+        r3_apply_rela_table(pr, load_bias, jva, pltrelsz, 24, symtab, strtab);
+    }
+    return 0;
 }
 
 /* ---------- Сокеты (UDP + Loopback 127.0.0.1 + NIC net.h) ---------- */
@@ -1108,6 +1397,10 @@ static void r3_dispatch_frame(struct r3_proc *pr, struct r3_trap_frame *f) {
     u64 num = f->rax, a1 = f->rdi, a2 = f->rsi, a3 = f->rdx, a4 = f->r10, a5 = f->r8, a6 = f->r9;
     struct r3_thread *cur = &pr->threads[pr->cur_thr];
     pr->syscalls_cnt++;
+    if ((u32)num == LX_SYS_SHIM) {
+        f->rax = (u64)r3_handle_shim(pr, (u32)(num >> 32), a1, a2, a3, a4, a5, a6);
+        return;
+    }
     long long ret = -LX_ENOSYS;
 
     switch (num) {
@@ -1967,27 +2260,9 @@ static int lx_exec_buf_argv(const u8 *data, u32 len, const char *path, int argc,
     r3_cur.brk_base = max_end;
     r3_cur.brk_cur  = max_end;
 
-    /* Применяем R_X86_64_RELATIVE релокации для PIE (ET_DYN) бинарников */
-    if (is_pie && dyn_va && dyn_sz >= 16) {
-        u64 rela_off = 0, rela_sz = 0, rela_ent = 24;
-        for (u64 p = 0; p + 16 <= dyn_sz; p += 16) {
-            struct elf64_dyn d;
-            if (r3_copy_from_user(&r3_cur, &d, dyn_va + p, 16) < 0 || d.d_tag == DT_NULL) break;
-            if (d.d_tag == DT_RELA) rela_off = d.d_val;
-            else if (d.d_tag == DT_RELASZ) rela_sz = d.d_val;
-            else if (d.d_tag == DT_RELAENT && d.d_val) rela_ent = d.d_val;
-        }
-        if (rela_off && rela_sz) {
-            u64 rva = (rela_off >= load_bias) ? rela_off : (load_bias + rela_off);
-            for (u64 off = 0; off + 24 <= rela_sz; off += rela_ent) {
-                struct elf64_rela r;
-                if (r3_copy_from_user(&r3_cur, &r, rva + off, 24) < 0) break;
-                if ((u32)(r.r_info & 0xFFFFFFFFULL) == R_X86_64_RELATIVE) {
-                    u64 val = load_bias + (u64)r.r_addend;
-                    r3_copy_to_user(&r3_cur, load_bias + r.r_offset, &val, 8);
-                }
-            }
-        }
+    /* Загружаем DT_NEEDED (.so / SDL2) и применяем R_X86_64_RELATIVE / GLOB_DAT / JUMP_SLOT / 64 релокации */
+    if (dyn_va && dyn_sz >= 16) {
+        r3_dyn_relocate_obj(&r3_cur, load_bias, dyn_va, dyn_sz);
     }
 
     /* Отображаем пользовательский стек (64 КБ) + кладём Linux ABI: argc, argv[], envp[], auxv[] */

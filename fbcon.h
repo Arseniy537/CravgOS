@@ -108,8 +108,69 @@ static void cmd_gfxinfo(void) {
     puts("\nSurface memory: "); putu(gx_memsz / 1024 / 1024); puts(" MiB, free "); putu(gx_free_bytes() / 1024 / 1024); puts(" MiB\n");
     puts("Console font: "); puts(gx_font_ok ? "BIOS 8x16 + Cyrillic" : "missing (text will be blank)"); puts(", text scale x"); putu((u32)fbc_scale); putc('\n');
 }
+static void wm_get_default(char *out, int cap) {
+    int i = 0;
+    const char *def = "cravgwm";
+    int fi = fs_resolve("/etc/wm.conf");
+    if (fi >= 0 && !fsn[fi].dir && fsn[fi].size > 0 && fsdata[fi]) {
+        const char *s = (const char *)fsdata[fi];
+        u32 n = fsn[fi].size;
+        while (n > 0 && (*s == ' ' || *s == '\n' || *s == '\r')) { s++; n--; }
+        while (n > 0 && i < cap - 1 && *s != '\n' && *s != '\r' && *s != ' ') { out[i++] = *s++; n--; }
+        out[i] = 0;
+        if (i > 0) return;
+    }
+    while (def[i] && i < cap - 1) { out[i] = def[i]; i++; }
+    out[i] = 0;
+}
+static int wm_set_default(const char *name) {
+    if (!name || !*name) return -1;
+    if (fs_resolve("/etc") < 0) fs_create("/etc", 1);
+    int fi = fs_resolve("/etc/wm.conf");
+    if (fi < 0) fi = fs_create("/etc/wm.conf", 0);
+    if (fi < 0 || fsn[fi].dir) return -1;
+    char buf[32]; int n = 0;
+    while (name[n] && n < 28) { buf[n] = name[n]; n++; }
+    buf[n++] = '\n'; buf[n] = 0;
+    fs_write(fi, buf, n, 0);
+    fs_sync();
+    return 0;
+}
+static int fbc_eq(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    while (*a && *b && *a == *b) { a++; b++; }
+    return *a == 0 && *b == 0;
+}
+static char *fbc_tok(char **p) {
+    if (!p || !*p) return 0;
+    char *s = *p;
+    while (*s == ' ') s++;
+    if (!*s) { *p = s; return 0; }
+    char *st = s;
+    while (*s && *s != ' ') s++;
+    if (*s) *s++ = 0;
+    *p = s;
+    return st;
+}
 static void cmd_wm(char *args) {
-    (void)args;
+    char *a = fbc_tok(&args);
+    if (a && fbc_eq(a, "list")) {
+        char cur[24]; wm_get_default(cur, sizeof cur);
+        puts("Available Window Managers (default: "); puts(cur); puts("):\n");
+        puts("  cravgwm      - Classic floating Openbox-style WM\n");
+        puts("  cravgcanvas  - Infinite 2D zoomable canvas WM (pan, zoom 25-200%, minimap)\n");
+        puts("Usage: wm [cravgwm|cravgcanvas] | wm set <name>\n");
+        return;
+    }
+    if (a && fbc_eq(a, "set")) {
+        char *nm = fbc_tok(&args);
+        if (!nm || (!fbc_eq(nm, "cravgwm") && !fbc_eq(nm, "cravgcanvas"))) {
+            puts("usage: wm set cravgwm | wm set cravgcanvas\n"); return;
+        }
+        wm_set_default(nm);
+        puts("Default WM set to: "); puts(nm); putc('\n');
+        return;
+    }
     if (!gx_ok) { puts("wm needs pixel mode. Run 'wmboot' (reboots into 1024x768), then 'wm'.\n"); return; }
     GX_MOUSE_INIT();
     if (fs_resolve("/etc/cravgwm/exec-allow") < 0) {
@@ -118,11 +179,17 @@ static void cmd_wm(char *args) {
         int f = fs_create("/etc/cravgwm/exec-allow", 0);
         if (f >= 0) fs_write(f, "/apps/cravgterm\n", 16, 0);
     }
+    char target[24];
+    if (a && *a) {
+        int i = 0; while (a[i] && i < 23) { target[i] = a[i]; i++; } target[i] = 0;
+    } else {
+        wm_get_default(target, sizeof target);
+    }
     static const char *const pkgs[] = {
-        "cravgwm", "cravgbar", "cravgbg", "cravgrun", "cravgterm",
+        "cravgwm", "cravgcanvas", "cravgbar", "cravgbg", "cravgrun", "cravgterm",
         "cravgfm", "cravgedit", "cravgpaint", "cravgweb", "cravgplay", "cravginst", "cravgconf", "cravgtask", "cwm-doc"
     };
-    int need_wm = (fs_resolve("/apps/cravgwm") < 0);
+    int need_wm = (fs_resolve("/apps/cravgwm") < 0) || (fbc_eq(target, "cravgcanvas") && fs_resolve("/apps/cravgcanvas") < 0);
     int need_upg = (!need_wm && (fs_resolve("/apps/cravgedit") < 0 || fs_resolve("/apps/cravgpaint") < 0 ||
                     fs_resolve("/apps/cravgweb") < 0 || fs_resolve("/apps/cravgplay") < 0 ||
                     fs_resolve("/apps/cravginst") < 0 || fs_resolve("/apps/cravgconf") < 0 ||
@@ -131,7 +198,9 @@ static void cmd_wm(char *args) {
         puts("Installing built-in WM " CRAVGOS_VERSION " packages...\n");
         stas_wm_offline(pkgs, (unsigned)(sizeof pkgs / sizeof pkgs[0]));
     }
-    if (!stas_try_app("cravgwm")) puts("cravgwm is not installed: stas update, then stas install cravgwm\n");
+    if (!stas_try_app(target)) {
+        puts(target); puts(" is not installed: stas install "); puts(target); putc('\n');
+    }
     fbc_force = 1;                                     /* вернувшись из WM, перерисовать консоль */
 }
 static void cmd_wmboot(void) {

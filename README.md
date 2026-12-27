@@ -1,16 +1,27 @@
-# Cravgos (CravOS) v0.17.0 (x86_64)
+# Cravgos (CravOS) v0.18.0 (x86_64)
 
 **Cravgos** — учебная автономная 64-битная операционная система (**x86_64 / AMD64 Long Mode**), написанная на freestanding Си/C++ и ассемблере без использования стандартной библиотеки (`libc`).
 
-ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), занимает всего **~3.6–3.8 МиБ ОЗУ в фоне**, поддерживает реальное железо (**Intel HDA/AC'97/SB16**, **e1000/e1000e/RTL8139/RTL8168-8169/VirtIO-Net**, **SATA AHCI**, **FAT32**, **ACPI `poweroff`/reboot**), **вытесняющую многопоточность Ring 3 (`PIT IRQ0 100 Гц`, `clone`/`futex`, `FXSAVE`, `IA32_FS_BASE`) + 4-уровневый VMM (`mmap`/`munmap`/`brk`) + POSIX VFS + BSD UDP/TCP сокеты**, защиту от падений (`CrashGuard`), запуск **Linux x86_64 ELF64 (`lxrun`)** и **Windows PE32+ `.exe` (`winrun`)**, единую систему приложений (`.capp`, `CravgStore`, ABI v2, **WebAssembly**, **CHIP-8**), игры **Kvak / Nightshift / Blockfire**, локализацию **EN / RU** и браузер **`liteweb.elf`**.
+ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), занимает всего **~3.7 МиБ ОЗУ в фоне**, открывает **инсталлер на самом первом запуске** с выбором оконного менеджера (**`cravgwm`** или бесконечный холст **`cravgcanvas`** с зумом и мини-картой), поддерживает реальное железо (**Intel HDA/AC'97/SB16**, **e1000/e1000e/RTL8139/RTL8168-8169/VirtIO-Net**, **SATA AHCI**, **FAT32**, **ACPI `poweroff`/reboot**), **вытесняющую многопоточность Ring 3 (`PIT IRQ0`, `clone`/`futex`) + 4-уровневый VMM (`mmap`) + динамический загрузчик Linux `.so` (`DT_NEEDED`, `dlopen`/`dlsym`) + `libSDL2` shim**, защиту от падений (`CrashGuard`), запуск **Linux x86_64 ELF64 (`lxrun`)** и **Windows PE32+ `.exe` (`winrun`)**, единую систему приложений (`CravgStore`, **WebAssembly**, **CHIP-8**), игры **Kvak / Nightshift / Blockfire / SDL2 Breakout**, локализацию **EN / RU** и браузер **`liteweb.elf`**.
 
 > Документация проекта разделена по тематическим файлам:
-> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.17.0`)
+> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.18.0`)
 > - **Архитектура системы**: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 > - **SDK разработчика**: [`sdk/README.md`](sdk/README.md) (C/C++, Rust `no_std`, Zig, WebAssembly `.wasm`)
 > - **Версия системы**: единый источник истины в [`VERSION`](VERSION) и [`version.h`](version.h) (`CRAVGOS_VERSION` в Си и Lua)
 
 ---
+
+## Что нового в версии 0.18.0
+
+1. **Динамический загрузчик Linux ELF64 (`.so` / `dlopen`) и `SDL2` shim**:
+   - **Динамический линкер** ([ring3.h](ring3.h), [tools/mkso.py](tools/mkso.py)): загрузка `.so`-библиотек с `/lib/` и `/bin/`, обработка `DT_NEEDED` + `DT_SYMTAB` + `DT_HASH` + `R_X86_64_GLOB_DAT`/`JUMP_SLOT`/`64`, плюс runtime `dlopen`/`dlsym`/`dlclose`.
+   - **`libSDL2-2.0.so.0` shim** ([sdl2_shim.h](sdl2_shim.h)): 2D-рендерер, текстуры, события клавиатуры/мыши и PCM-звук поверх Intel HDA/AC'97.
+   - **Живая 2D-игра `/bin/sdl2_game` + `/lib/libcravgmath.so`** ([apps/sdl2_game.c](apps/sdl2_game.c)): Breakout на динамически слинкованном Linux ELF64 (`lxrun /bin/sdl2_game` и в `CravgStore`).
+2. **Второй оконный менеджер — Бесконечный Холст (`cravgcanvas`)**:
+   - [wm/cravgcanvas/](wm/cravgcanvas/): бесконечная координатная сетка, зум к курсору `25%..200%` (колесо мыши / `Ctrl++`/`Ctrl+-`), панорамирование (ПКМ/СКМ/`Alt+ЛКМ`), интерактивная мини-карта, `Fit All` (`Ctrl+F`), работа со всеми приложениями на любом зуме (`wm cravgcanvas`, `wm set cravgcanvas`, переключатель в Настройках и `CravgStore`).
+3. **Инсталлер на самом первом запуске ОС** ([kernel.c](kernel.c)):
+   - При первом запуске автоматически открывается Arch/Void-инсталлер с выбором раскладки, логина/хоста, оконного менеджера (`cravgwm` / `cravgcanvas`), диска/fstab, профиля, темы и быстрым переходом в Live-режим по `Esc`/`Q`.
 
 ## Что нового в версии 0.17.0
 

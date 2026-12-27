@@ -3,18 +3,18 @@
 -- cravgconf - settings center for Cravgos configs, themes, wallpaper and fetch. Config: none
 local M = {single = true}
 local CFGS = {
-{"rc.xml", "WM desktops, focus, hotkeys and theme"},
-{"menu.xml", "Desktop right-click application menu"},
-{"cravgterm.xml", "Terminal size, colors, prompt and aliases"},
-{"cravgweb.xml", "Web browser homepage, theme and bookmarks"},
-{"fetch.xml", "Fastfetch logo, colors and info sections"},
-{"cravgbg.xml", "Wallpaper mode, gradient, pattern or image"},
-{"cravgbar.xml", "Panel position, launchers and clock"},
-{"cravgfm.xml", "File manager bookmarks and file associations"},
-{"cravgedit.xml", "Text editor colors, line numbers and tabs"},
-{"cravgpaint.xml", "Paint default folder and canvas theme"},
-{"cravgcomp.xml", "Compositor shadows, fade and opacity"},
-{"cravgrun.xml", "App launcher modes, size and entries"}
+{"rc.xml", "WM desktops, focus, hotkeys, theme"},
+{"menu.xml", "Desktop right-click app menu"},
+{"cravgterm.xml", "Terminal size, colors, prompt"},
+{"cravgweb.xml", "Browser homepage, theme, bookmarks"},
+{"fetch.xml", "Fastfetch logo, colors, sections"},
+{"cravgbg.xml", "Wallpaper mode, gradient, image"},
+{"cravgbar.xml", "Panel position, launchers, clock"},
+{"cravgfm.xml", "File manager bookmarks & assocs"},
+{"cravgedit.xml", "Editor colors, line numbers, tabs"},
+{"cravgpaint.xml", "Paint folder & canvas theme"},
+{"cravgcomp.xml", "Compositor shadows, fade, opacity"},
+{"cravgrun.xml", "Launcher modes, size, entries"}
 }
 local LOGOS = {"cravgos", "279", "mini", "box", "none"}
 function M.new(W, args)
@@ -35,53 +35,43 @@ if file == "cravgcomp.xml" and fs.exists("/etc/cravgwm/cravgcomp.xml") then
 if not W.comp and fs.exists("/apps/cwm-comp") then dofile("/apps/cwm-comp")(W) end
 if W.comp and W.comp.load then W.comp.load() end
 end
-W.reconf = true
-c.msg = "reconfigured WM from " .. file
+W.reconf = true c.msg = "reconfigured: " .. file
 elseif file == "cravgbg.xml" then
-W.run("cravgbg reload")
-c.msg = "applied cravgbg.xml"
+W.run("cravgbg reload") c.msg = "applied cravgbg.xml"
 else
-local app = file:sub(1, -5)
-local n = 0
+local app, n = file:sub(1, -5), 0
 for _, w in ipairs(W.wins) do
 if w.c.app == app and w.c.reload then w.c:reload() w.cdirty = true n = n + 1 end
 end
-c.msg = n > 0 and ("reloaded " .. n .. " " .. app .. " window(s)") or ("saved " .. file .. " (applies on launch)")
+c.msg = n > 0 and ("reloaded " .. n .. " " .. app) or ("saved " .. file)
 end
 end
 local function apply_all()
 if W.menu and W.menu.reload then W.menu.reload() end
 if W.comp and W.comp.load then W.comp.load() end
-W.reconf = true
-W.run("cravgbg reload")
-for _, w in ipairs(W.wins) do
-if w.c.reload and w.c.app ~= "cravgbg" then w.c:reload() w.cdirty = true end
-end
-c.msg = "reloaded all active WM configs"
+W.reconf = true W.run("cravgbg reload")
+for _, w in ipairs(W.wins) do if w.c.reload and w.c.app ~= "cravgbg" then w.c:reload() w.cdirty = true end end
+c.msg = "reloaded all configs"
 end
 local function set_fetch_logo(logo)
 local p = "/etc/cravgwm/fetch.xml"
 local data = fs.read(p)
-local t0, t1
-if data then t0, t1 = data:find("<fetch", 1, true) end
+local t0, t1 = data and data:find("<fetch", 1, true)
 if t0 and t1 then
 local p0, p1 = data:find('logo="', t0, true)
 local qch = '"'
 if not p0 then p0, p1 = data:find("logo='", t0, true) qch = "'" end
 if p0 then
 local q = data:find(qch, p1 + 1, true)
-if q then data = data:sub(1, p1) .. logo .. data:sub(q)
-else data = data:sub(1, p1) .. logo .. qch .. data:sub(p1 + 1) end
+data = q and (data:sub(1, p1) .. logo .. data:sub(q)) or (data:sub(1, p1) .. logo .. qch .. data:sub(p1 + 1))
+else data = data:sub(1, t1) .. ' logo="' .. logo .. '"' .. data:sub(t1 + 1) end
 else
-data = data:sub(1, t1) .. ' logo="' .. logo .. '"' .. data:sub(t1 + 1)
-end
-else
-data = '<fetch logo="' .. logo .. '" logocolor="11" keycolor="14" titlecolor="10" valcolor="7" osname="Cravgos ' .. (CRAVGOS_VERSION or "0.10.0") .. ' x86_64" show="os,kernel,uptime,shell,display,cpu,memory,network,files,palette"/>\n'
+data = '<fetch logo="' .. logo .. '" logocolor="11" keycolor="14" titlecolor="10" valcolor="7" osname="Cravgos ' .. (CRAVGOS_VERSION or "0.18.0") .. ' x86_64" show="os,kernel,uptime,shell,display,cpu,memory,network,files,palette"/>\n'
 end
 if not fs.exists("/etc") then fs.mkdir("/etc") end
 if not fs.exists("/etc/cravgwm") then fs.mkdir("/etc/cravgwm") end
 local ok, err = fs.write(p, data)
-c.msg = ok and ("fastfetch logo set to: " .. logo) or tostring(err or "write failed")
+c.msg = ok and ("logo: " .. logo) or tostring(err or "write failed")
 end
 local function cur_logo()
 local root = W.ui.config("fetch")
@@ -136,6 +126,16 @@ if os.lang then
 btn(w - 152, 4, 28, 20, "RU", ru and self.acc or 0x32394e, function() os.lang("ru") W.damage_all() self.msg = "Язык: Русский" end)
 btn(w - 184, 4, 28, 20, "EN", not ru and self.acc or 0x32394e, function() os.lang("en") W.damage_all() self.msg = "Language: English" end)
 end
+local cwm = U.trim(fs.read("/etc/wm.conf") or "cravgwm")
+if cwm == "" then cwm = "cravgwm" end
+local function sw_wm(nm)
+if not fs.exists("/etc") then fs.mkdir("/etc") end
+fs.write("/etc/wm.conf", nm .. "\n")
+if nm == "cravgcanvas" and os.install_pkg and not fs.exists("/apps/cravgcanvas") then os.install_pkg(nm) end
+self.msg = "WM: " .. nm .. " (restart WM)"
+end
+btn(w - 318, 4, 62, 20, "Classic", cwm == "cravgwm" and self.acc or 0x32394e, function() sw_wm("cravgwm") end)
+btn(w - 252, 4, 62, 20, "Canvas", cwm == "cravgcanvas" and self.acc or 0x32394e, function() sw_wm("cravgcanvas") end)
 local rows = vrows(h)
 for r = 1, rows do
 local idx = self.top + r

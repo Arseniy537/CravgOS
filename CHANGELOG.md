@@ -5,6 +5,22 @@
 
 ---
 
+## [0.18.0] — 2026-12-27
+
+### Динамический загрузчик ELF64 (`.so` / `dlopen`) и SDL2 Shim
+- **Динамический линкер Linux x86_64 ([ring3.h](ring3.h), [tools/mkso.py](tools/mkso.py)):** поддержка `DT_NEEDED`, `DT_SYMTAB`, `DT_STRTAB`, `DT_HASH`, `DT_RELA` и `DT_JMPREL` (`R_X86_64_GLOB_DAT`, `R_X86_64_JUMP_SLOT`, `R_X86_64_64`, `R_X86_64_RELATIVE`), загрузка реальных `.so`-библиотек с `/lib/` и `/bin/` (RAMFS и ISO9660), а также `dlopen`/`dlsym`/`dlclose` с автогенерацией 16-байтных Ring 3 трамплинов (`LX_SYS_SHIM = 500`).
+- **Прослойка `libSDL2-2.0.so.0` ([sdl2_shim.h](sdl2_shim.h)):** 2D-окна поверх фреймбуфера (`SDL_CreateWindow`, `SDL_CreateRenderer`, `SDL_RenderClear`, `SDL_RenderFillRect`, `SDL_RenderDrawRect`, `SDL_RenderDrawLine`, `SDL_CreateTexture`/`UpdateTexture`/`RenderCopy`, `SDL_RenderPresent`), события клавиатуры/мыши (`SDL_PollEvent`, `SDL_GetMouseState`) и потоковый PCM-звук (`SDL_OpenAudioDevice`, `SDL_QueueAudio` → `audio_stream_push`).
+- **Демо-игра `/bin/sdl2_game` + библиотека `/lib/libcravgmath.so` ([apps/sdl2_game.c](apps/sdl2_game.c), [apps/libcravgmath.c](apps/libcravgmath.c)):** настоящий динамически слинкованный Linux ELF64 Breakout (22 GOT-импорта + `DT_NEEDED` + runtime `dlopen`/`dlsym`), доступен через `lxrun /bin/sdl2_game` и в `CravgStore`.
+
+### Второй оконный менеджер: Бесконечный Холст (`cravgcanvas`)
+- **Оконный менеджер [wm/cravgcanvas/](wm/cravgcanvas/) (`cravgcanvas.lua`, `ccv-cam.lua`, `ccv-loop.lua`):** бесконечный 2D-холст с координатной сеткой, плавным зумом к курсору (`25%..200%`, колесо мыши / `Ctrl++`/`Ctrl+-`), панорамированием (ПКМ/СКМ/`Alt+ЛКМ`/`Alt+Стрелки`), интерактивной мини-картой всех окон, кнопками `Fit` / `0,0` / `100%` и полной совместимостью со всеми приложениями CravgOS на любом масштабе (`gfx.scale` + трансформация координат мыши `s2w`).
+- **Выбор и переключение WM (`/etc/wm.conf`, [fbcon.h](fbcon.h), [cravgconf.lua](wm/cravgconf/cravgconf.lua), [cravginst.lua](wm/cravginst/cravginst.lua), [capp.h](capp.h)):** команды `wm [cravgwm|cravgcanvas]`, `wm set <name>`, `wm list`, переключение в Настройках (`Classic`/`Canvas`), в Инсталлере и в `CravgStore`.
+
+### Инсталлер на самом первом запуске ОС
+- **Автоматический First-Run Installer ([kernel.c](kernel.c)):** при первом запуске (пока не создан `/etc/installed`) система сразу открывает полноэкранный Arch/Void-инсталлер с выбором раскладки, логина/хоста, **оконного менеджера (`cravgwm` / `cravgcanvas`)**, диска/fstab, профиля, режима загрузки и темы, а также быстрым переходом в Live-консоль по `Esc`/`Q`.
+
+---
+
 ## [0.17.0] — 2026-12-27
 
 ### Вытесняющая многопоточность, 4-уровневый VMM и POSIX-ядро Linux x86_64 (`lxrun`)

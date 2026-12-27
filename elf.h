@@ -71,7 +71,10 @@ struct elf_mod {
     struct cravg_app_desc desc;
 };
 
-static struct elf_mod elf_mods[ELF_MAX_MODS];
+#ifndef XBSS
+#define XBSS
+#endif
+static struct elf_mod elf_mods[ELF_MAX_MODS] XBSS;
 
 #ifndef ELF_PROTECT_EXEC
 #define ELF_PROTECT_EXEC(ptr, sz) do { (void)(ptr); (void)(sz); } while (0)
