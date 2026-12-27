@@ -55,7 +55,7 @@ static void fbc_sync(void);
 /* ---------- VGA текстовый режим 80x25 ---------- */
 #define W 80
 #define H 25
-static u16 vga_mem[W * H];
+static u16 vga_mem[W * H] XBSS;
 static volatile u16 *vga = (u16 *)0xB8000;
 static int cx, cy;
 static u8 color = 0x07;
@@ -3554,7 +3554,8 @@ static void ram_arenas_calc(void) {
     u32 avail_mb = mb - 16u - reserve;
     if (avail_mb < 16u) return;
     u32 lua_mb = 0, med_mb = 0, nat_mb = 0;
-    if (mb >= 512u && avail_mb >= 256u) { lua_mb = 16u; med_mb = 4u; nat_mb = 128u; }
+    if (mb >= 768u && avail_mb >= 400u) { lua_mb = 16u; med_mb = 4u; nat_mb = 256u; }
+    else if (mb >= 512u && avail_mb >= 256u) { lua_mb = 16u; med_mb = 4u; nat_mb = 128u; }
     else if (mb >= 256u && avail_mb >= 160u) { lua_mb = 16u; med_mb = 2u; nat_mb = 80u; }
     else if (mb >= 192u && avail_mb >= 128u) { lua_mb = 16u; med_mb = 2u; nat_mb = 48u; }
     else if (mb >= 96u && avail_mb >= 72u) { lua_mb = 12u; med_mb = 2u; nat_mb = 24u; }
@@ -4374,13 +4375,17 @@ static u8 *compat_read_file(const char *path, u32 *sz_out) {
     return b;
 }
 static void cmd_lxrun(char *args) {
-    char *p = tok(&args);
-    const char *path = (p && *p) ? p : "/bin/linux_hello";
+    const char *av[12];
+    int ac = 0;
+    char *t;
+    while (ac < 12 && (t = tok(&args))) av[ac++] = t;
+    if (ac == 0) { av[0] = "/bin/linux_hello"; ac = 1; }
+    const char *path = av[0];
     u32 sz = 0;
     u8 *buf = compat_read_file(path, &sz);
     if (!buf || !sz) { puts("lxrun: file not found: "); puts(path); putc('\n'); return; }
     char err[96]; err[0] = 0;
-    int rc = lx_exec_buf(buf, sz, path, err, (int)sizeof err);
+    int rc = lx_exec_buf_argv(buf, sz, path, ac, av, err, (int)sizeof err);
     kfree(buf);
     if (rc < -99 && err[0]) { puts("lxrun: "); puts(err); puts(" (vec="); putu((u32)(-100 - rc)); puts(")\n"); }
     else if (rc < 0 && err[0]) { puts("lxrun: "); puts(err); putc('\n'); }
@@ -4587,7 +4592,7 @@ static void cmd_hwinfo(void) {
     if (!ata_present && !ahci_present && !iso_present) puts("RAMFS only");
     putc('\n');
     puts("Input   : PS/2 Keyboard (EN/RU) + "); puts(mouse_ok ? (mouse_wheel_mode ? "PS/2 Wheel Mouse\n" : "PS/2 Mouse\n") : "no PS/2 mouse\n");
-    puts("Isolate : "); puts(ring3_ready ? "Ring 3 (GDT+TSS+SYSCALL) + VMM(PML4) + CrashGuard + lxrun/winrun\n" : "CrashGuard\n");
+    puts("Isolate : "); puts(ring3_ready ? "Ring 3 Preempt (PIT IRQ0 100Hz + clone/futex + 4L VMM/mmap + POSIX/UDP) + CrashGuard\n" : "CrashGuard\n");
 }
 static void cmd_lsblk(void) {
     puts("NAME        SIZE      FSTYPE     MOUNTPOINT\n");
@@ -4980,6 +4985,8 @@ static u8 idt_tab[256 * 16] __attribute__((aligned(16)));
 static void idt_init(void) {
     for (int i = 0; i < 256; i++) {
         u64 h = isr_table[i < 32 ? i : 32];
+        if (i == 32) h = (u64)(uintptr_t)irq0_entry;
+        else if (i >= 33 && i < 48) h = (u64)(uintptr_t)irq_spurious_entry;
         u8 *g = idt_tab + i * 16;
         g[0] = (u8)h; g[1] = (u8)(h >> 8);
         g[2] = 0x08; g[3] = 0;
@@ -5007,6 +5014,7 @@ void shell_main(void) __attribute__((noreturn, used));
 void exception_handler(struct exc_frame *f) __attribute__((used, noreturn));
 void exception_handler(struct exc_frame *f) {
     static int depth;
+    __asm__ volatile("movq $0x1000, %%rax\n\tmovq %%rax, %%cr3" : : : "rax", "memory");
     if (guard_active) {
         u64 cr2 = 0;
         __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));

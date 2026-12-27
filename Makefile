@@ -91,6 +91,12 @@ iso_root/share/demo.wasm: tools/gen_demo_wasm.py
 iso_root/bin/linux_hello: tools/gen_linux_hello.py
 	$(PYTHON) tools/gen_linux_hello.py $@
 
+iso_root/bin/lx_ddnet_test: apps/lx_ddnet_test.c apps/lx_sys.h tools/mkelf.py
+	$(PYTHON) -c "import os; os.makedirs('iso_root/bin', exist_ok=True)"
+	gcc -m64 -mabi=sysv -ffreestanding -fno-builtin -fno-stack-protector -mno-red-zone -mno-stack-arg-probe -fno-asynchronous-unwind-tables -fno-unwind-tables -Os -Wall -Wextra -c apps/lx_ddnet_test.c -o apps/lx_ddnet_test.o
+	ld $(APP_LDFLAGS) -o apps/lx_ddnet_test.raw apps/lx_ddnet_test.o
+	$(PYTHON) tools/mkelf.py apps/lx_ddnet_test.raw $@
+
 iso_root/bin/win_hello.exe: apps/win_hello.c
 	$(PYTHON) -c "import os; os.makedirs('iso_root/bin', exist_ok=True)"
 	gcc -m64 -Os -nostdlib -fno-stack-protector -mno-stack-arg-probe -Wl,--dynamicbase -e win_entry apps/win_hello.c -lkernel32 -o $@
@@ -113,7 +119,7 @@ cravgos.elf: boot_iso.o kernel.o linker_iso.ld
 	$(PYTHON) -c "import subprocess,re; h=subprocess.check_output(['objdump','-h','$@'],text=True); m={n:int(sz,16)+int(vma,16) for n,sz,vma in re.findall(r'\.(\w+)\s+([0-9a-f]+)\s+([0-9a-f]+)',h)}; assert m['bss']<0x90000 and m['bigbss']<0x900000, f'section overflow: {m}'"
 cravgos.img: cravgos.elf
 	objcopy -O binary -R .bigbss -R .reloc $< $@
-cravgos.iso: cravgos.img mkiso.py bootx64.efi $(NATIVE_APPS) iso_root/share/fonts.cfp iso_root/share/demo.wasm iso_root/bin/linux_hello iso_root/bin/win_hello.exe
+cravgos.iso: cravgos.img mkiso.py bootx64.efi $(NATIVE_APPS) iso_root/share/fonts.cfp iso_root/share/demo.wasm iso_root/bin/linux_hello iso_root/bin/lx_ddnet_test iso_root/bin/win_hello.exe
 	$(PYTHON) mkiso.py cravgos.img $@ bootx64.efi --tree iso_root
 
 # Альтернатива: через GRUB (нужны grub-mkrescue, xorriso)

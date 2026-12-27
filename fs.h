@@ -31,8 +31,8 @@ struct fsnode {
     u32  cap;
 };
 
-static struct fsnode fsn[FS_MAXN];
-static u8 *fsdata[FS_MAXN];
+static struct fsnode fsn[FS_MAXN] FS_ATTR;
+static u8 *fsdata[FS_MAXN] FS_ATTR;
 static int fs_cwd;
 
 static void *(*fs_alloc_fn)(unsigned long long);

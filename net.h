@@ -585,10 +585,12 @@ static u32 net_dns(const char *name) {
 }
 
 /* ---- приём ---- */
+static void (*net_udp_rx_hook)(u32 src, u16 sp, u16 dp, const u8 *d, int len);
 static void udp_in(u32 src, u16 sp, u16 dp, const u8 *d, int len) {
     st_udp++;
     if (sp == 67 && dp == 68) dhcp_in(d, len);
     else if (sp == 53 && dp == dns_port) { dns_rsrc = src; dns_in(d, len); }
+    else if (net_udp_rx_hook) net_udp_rx_hook(src, sp, dp, d, len);
 }
 static void ip_in(const u8 *smac, const u8 *p, int len) {
     if (len < 20 || (p[0] >> 4) != 4) return;

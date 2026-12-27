@@ -2,8 +2,8 @@
 #ifndef CRAVGOS_VERSION_H
 #define CRAVGOS_VERSION_H
 
-#define CRAVGOS_VERSION     "0.16.0"
-#define CRAVGOS_WVERSION    u"0.16.0"
+#define CRAVGOS_VERSION     "0.17.0"
+#define CRAVGOS_WVERSION    u"0.17.0"
 #define CRAVGOS_ARCH        "x86_64"
 #define CRAVGOS_FULL_NAME   "Cravgos " CRAVGOS_VERSION " (" CRAVGOS_ARCH ")"
 #define CRAVGOS_OSNAME      "Cravgos " CRAVGOS_VERSION " " CRAVGOS_ARCH

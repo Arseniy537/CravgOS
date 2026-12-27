@@ -1,16 +1,28 @@
-# Cravgos (CravOS) v0.16.0 (x86_64)
+# Cravgos (CravOS) v0.17.0 (x86_64)
 
 **Cravgos** — учебная автономная 64-битная операционная система (**x86_64 / AMD64 Long Mode**), написанная на freestanding Си/C++ и ассемблере без использования стандартной библиотеки (`libc`).
 
-ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), занимает всего **~3.6–3.8 МиБ ОЗУ в фоне**, поддерживает реальное железо (**Intel HDA/AC'97/SB16**, **e1000/e1000e/RTL8139/RTL8168-8169/VirtIO-Net**, **SATA AHCI**, **FAT32**, **ACPI `poweroff`/reboot**), **Ring 3 + VMM (`PML4`) + `syscall`/`sysret`**, защиту от падений приложений (`CrashGuard`), запуск статических **Linux x86_64 ELF (`lxrun`)** и консольных **Windows PE32+ `.exe` (`winrun`)**, единую систему приложений (`.capp`, `CravgStore`, ABI v2, **WebAssembly**, **CHIP-8**), игры **Kvak / Nightshift / Blockfire**, локализацию **EN / RU** и браузер **`liteweb.elf`**.
+ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), занимает всего **~3.6–3.8 МиБ ОЗУ в фоне**, поддерживает реальное железо (**Intel HDA/AC'97/SB16**, **e1000/e1000e/RTL8139/RTL8168-8169/VirtIO-Net**, **SATA AHCI**, **FAT32**, **ACPI `poweroff`/reboot**), **вытесняющую многопоточность Ring 3 (`PIT IRQ0 100 Гц`, `clone`/`futex`, `FXSAVE`, `IA32_FS_BASE`) + 4-уровневый VMM (`mmap`/`munmap`/`brk`) + POSIX VFS + BSD UDP/TCP сокеты**, защиту от падений (`CrashGuard`), запуск **Linux x86_64 ELF64 (`lxrun`)** и **Windows PE32+ `.exe` (`winrun`)**, единую систему приложений (`.capp`, `CravgStore`, ABI v2, **WebAssembly**, **CHIP-8**), игры **Kvak / Nightshift / Blockfire**, локализацию **EN / RU** и браузер **`liteweb.elf`**.
 
 > Документация проекта разделена по тематическим файлам:
-> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.16.0`)
+> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.17.0`)
 > - **Архитектура системы**: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 > - **SDK разработчика**: [`sdk/README.md`](sdk/README.md) (C/C++, Rust `no_std`, Zig, WebAssembly `.wasm`)
 > - **Версия системы**: единый источник истины в [`VERSION`](VERSION) и [`version.h`](version.h) (`CRAVGOS_VERSION` в Си и Lua)
 
 ---
+
+## Что нового в версии 0.17.0
+
+1. **Вытесняющая многопоточность Ring 3 и 4-уровневый VMM (`lxrun` — основной формат Linux x86_64 ELF64)**:
+   - **Планировщик потоков** ([ring3_asm.inc](ring3_asm.inc), [ring3.h](ring3.h)): переназначенный PIC 8259 + аппаратный `PIT IRQ0` (100 Гц, квант 10 мс), сохранение FPU/SSE (`FXSAVE`/`FXRSTOR`), per-thread TLS (`IA32_FS_BASE` / `arch_prctl`), `SYS_clone`, `SYS_futex`, `SYS_nanosleep`, `SYS_sched_yield`, `SYS_exit` с `CLONE_CHILD_CLEARTID`.
+   - **Динамический 4-уровневый VMM**: поддержка `ET_EXEC` и `ET_DYN` (PIE) бинарников, `SYS_mmap` / `SYS_munmap` / `SYS_mremap` / `SYS_brk` до 256 МиБ, стек ABI с `argv[]` и `auxv[]` (`AT_RANDOM`).
+2. **Полноценная POSIX VFS и BSD-сокеты (UDP/TCP + loopback `127.0.0.1`)**:
+   - 64 файловых дескриптора (TTY, RAMFS, потоковое чтение ISO9660 без копирования в ОЗУ, каналы `pipe2`, сокеты), перечисление каталогов `getdents64`, `openat`/`fstat`/`lseek`/`readlink("/proc/self/exe")`.
+   - UDP/TCP сокеты (`socket`/`bind`/`connect`/`sendto`/`recvfrom`/`poll`/`select`) с локальным loopback `127.0.0.1` и хуком на реальную сетевую карту в [net.h](net.h).
+   - Встроенный многопоточный сетевой тест **`lxrun /bin/lx_ddnet_test`** ([apps/lx_ddnet_test.c](apps/lx_ddnet_test.c)): 2 рабочих потока (`clone`), 4 МиБ `mmap`, `getdents64` по ISO9660 `/bin`, UDP `127.0.0.1:8303` (`DDNET_PING`/`DDNET_PONG`) и `futex` join.
+3. **Расширение Windows PE32+ (`winrun`, второстепенный формат)** ([pe_loader.h](pe_loader.h)):
+   - Файловый ввод-вывод (`CreateFileA`/`ReadFile`/`CloseHandle`/`GetFileSize`/`SetFilePointer`), `VirtualAlloc`/`VirtualFree`, `QueryPerformanceCounter` и базовый `ws2_32.dll` (UDP + loopback).
 
 ## Что нового в версии 0.16.0
 

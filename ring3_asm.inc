@@ -1,5 +1,10 @@
-/* ring3_asm.inc - 64-битные примитивы защиты от падений (guard_save/restore) и Ring 3 (iretq / syscall / sysretq).
- * Независимо от Win64/SysV ABI: параметры передаются через глобальные переменные, а диспетчер получает frame в RDI и RCX. */
+/* ring3_asm.inc - 64-битные примитивы CrashGuard, Ring 3 (iretq / syscall) и PIT IRQ0 вытеснения (CravgOS 0.17.0).
+ * Единый формат r3_trap_frame (20 qwords = 160 байт):
+ *   +0:rax +8:rbx +16:rcx +24:rdx +32:rsi +40:rdi +48:rbp
+ *   +56:r8 +64:r9 +72:r10 +80:r11 +88:r12 +96:r13 +104:r14 +112:r15
+ *   +120:rip +128:cs +136:rflags +144:rsp +152:ss
+ * При каждом входе в ядро (syscall или IRQ0) CR3 переключается на 0x1000 (ядерный identity-map),
+ * поэтому код ядра не пересекается с любыми пользовательскими адресами (0x400000..0x7FFFFFFFFFFF). */
 
 .section .text
 .code64
@@ -24,6 +29,7 @@ guard_save:
 
 .global guard_restore
 guard_restore:
+    cli
     movw $0x10, %ax
     movw %ax, %ds
     movw %ax, %es
@@ -47,82 +53,150 @@ guard_restore:
 .global ring3_enter
 ring3_enter:
     cli
-    movq r3_enter_cr3(%rip), %rax
-    movq %rax, %cr3
-    movw $0x1B, %ax           /* User Data (DPL=3) */
-    movw %ax, %ds
-    movw %ax, %es
-    movw %ax, %fs
+    xorw %ax, %ax
+    movw %ax, %fs             /* сбрасываем FS/GS один раз, дальше FS_BASE задаётся через MSR 0xC0000100 */
     movw %ax, %gs
-    pushq $0x1B               /* SS (User Data) */
-    pushq r3_enter_rsp(%rip)  /* User RSP */
-    pushq $0x002              /* RFLAGS (IF=0: ядро работает без IRQ-таймера) */
-    pushq $0x23               /* CS (User Code 64, DPL=3) */
-    pushq r3_enter_rip(%rip)  /* User RIP */
+    movq r3_kern_rsp(%rip), %rsp
+    pushq $0x1B               /* +152: ss (User Data, DPL=3) */
+    pushq r3_enter_rsp(%rip)  /* +144: rsp */
+    pushq $0x202              /* +136: rflags (IF=1: вытесняющая многозадачность по PIT IRQ0!) */
+    pushq $0x23               /* +128: cs (User Code 64, DPL=3) */
+    pushq r3_enter_rip(%rip)  /* +120: rip */
+    /* 15 нулевых регистров общего назначения (r15..rax) */
     xorq %rax, %rax
-    xorq %rbx, %rbx
-    xorq %rcx, %rcx
-    xorq %rdx, %rdx
-    xorq %rsi, %rsi
-    xorq %rdi, %rdi
-    xorq %rbp, %rbp
-    xorq %r8,  %r8
-    xorq %r9,  %r9
-    xorq %r10, %r10
-    xorq %r11, %r11
-    xorq %r12, %r12
-    xorq %r13, %r13
-    xorq %r14, %r14
-    xorq %r15, %r15
-    iretq
+    pushq %rax                /* r15 */
+    pushq %rax                /* r14 */
+    pushq %rax                /* r13 */
+    pushq %rax                /* r12 */
+    pushq %rax                /* r11 */
+    pushq %rax                /* r10 */
+    pushq %rax                /* r9 */
+    pushq %rax                /* r8 */
+    pushq %rax                /* rbp */
+    pushq %rax                /* rdi */
+    pushq %rax                /* rsi */
+    pushq %rax                /* rdx */
+    pushq %rax                /* rcx */
+    pushq %rax                /* rbx */
+    pushq %rax                /* rax */
+    movq r3_enter_cr3(%rip), %rax
+    movq %rax, r3_cur_cr3(%rip)
+    jmp r3_iret_from_frame
 
 .global syscall_entry
 syscall_entry:
+    /* IA32_FMASK сбросил IF=0. %rcx = user RIP, %r11 = user RFLAGS. */
     movq %rsp, r3_user_rsp(%rip)
     movq r3_kern_rsp(%rip), %rsp
     cld
-    pushq %r11                /* +112: user RFLAGS */
-    pushq %rcx                /* +104: user RIP */
-    pushq %r15                /* +96 */
-    pushq %r14                /* +88 */
-    pushq %r13                /* +80 */
-    pushq %r12                /* +72 */
-    pushq %rbp                /* +64 */
-    pushq %rbx                /* +56 */
-    pushq %r9                 /* +48: arg6 */
-    pushq %r8                 /* +40: arg5 */
-    pushq %r10                /* +32: arg4 */
-    pushq %rdx                /* +24: arg3 */
-    pushq %rsi                /* +16: arg2 */
-    pushq %rdi                /* +8 : arg1 */
-    pushq %rax                /* +0 : syscall number */
+    pushq $0x1B               /* +152: ss */
+    pushq r3_user_rsp(%rip)   /* +144: rsp */
+    orq   $0x202, %r11        /* гарантируем IF=1 в Ring 3 */
+    pushq %r11                /* +136: rflags */
+    pushq $0x23               /* +128: cs */
+    pushq %rcx                /* +120: rip */
+    pushq %r15                /* +112 */
+    pushq %r14                /* +104 */
+    pushq %r13                /* +96 */
+    pushq %r12                /* +88 */
+    pushq %r11                /* +80 */
+    pushq %r10                /* +72 */
+    pushq %r9                 /* +64 */
+    pushq %r8                 /* +56 */
+    pushq %rbp                /* +48 */
+    pushq %rdi                /* +40 */
+    pushq %rsi                /* +32 */
+    pushq %rdx                /* +24 */
+    pushq %rcx                /* +16 */
+    pushq %rbx                /* +8 */
+    pushq %rax                /* +0 */
 
-    movq %rsp, %rdi           /* SysV arg1 */
-    movq %rsp, %rcx           /* Win64 arg1 */
-    movq %rsp, %rbx           /* сохраняем фрейм (callee-saved) */
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movq $0x1000, %rax
+    movq %rax, %cr3           /* ядерный PML4 (0..4 GiB identity map) */
+
+    movq %rsp, %rdi           /* SysV arg1 = struct r3_trap_frame * */
+    movq %rsp, %rcx           /* Win64 arg1 = struct r3_trap_frame * */
+    movq %rsp, %rbx           /* callee-saved */
     andq $-16, %rsp
     subq $32, %rsp            /* Win64 shadow space */
-    call syscall_dispatch
+    call r3_on_syscall
     movq %rbx, %rsp
-    movq %rax, 0(%rsp)        /* возвращаем результат в RAX */
+    jmp r3_iret_from_frame
 
+.global irq0_entry
+irq0_entry:
+    /* Аппаратный PIT IRQ0 (вектор 0x20): CPU уже положил [rip, cs, rflags, rsp, ss] на стек */
+    testq $3, 8(%rsp)         /* проверяем DPL сохранённого CS: 3 = прервали Ring 3 */
+    jz irq0_from_kernel
+    cld
+    pushq %r15                /* +112 */
+    pushq %r14                /* +104 */
+    pushq %r13                /* +96 */
+    pushq %r12                /* +88 */
+    pushq %r11                /* +80 */
+    pushq %r10                /* +72 */
+    pushq %r9                 /* +64 */
+    pushq %r8                 /* +56 */
+    pushq %rbp                /* +48 */
+    pushq %rdi                /* +40 */
+    pushq %rsi                /* +32 */
+    pushq %rdx                /* +24 */
+    pushq %rcx                /* +16 */
+    pushq %rbx                /* +8 */
+    pushq %rax                /* +0 */
+
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movq $0x1000, %rax
+    movq %rax, %cr3
+
+    movq %rsp, %rdi
+    movq %rsp, %rcx
+    movq %rsp, %rbx
+    andq $-16, %rsp
+    subq $32, %rsp
+    call r3_on_timer_irq
+    movq %rbx, %rsp
+    jmp r3_iret_from_frame
+
+irq0_from_kernel:
+    pushq %rax
+    movb $0x20, %al
+    outb %al, $0x20
     popq %rax
-    popq %rdi
-    popq %rsi
+    iretq
+
+.global irq_spurious_entry
+irq_spurious_entry:
+    iretq
+
+r3_iret_from_frame:
+    /* %rsp -> struct r3_trap_frame. НЕ трогаем %fs/%gs чтобы сохранить IA32_FS_BASE! */
+    movq r3_cur_cr3(%rip), %rax
+    movq %rax, %cr3
+    movw $0x1B, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    popq %rax
+    popq %rbx
+    popq %rcx
     popq %rdx
-    popq %r10
+    popq %rsi
+    popq %rdi
+    popq %rbp
     popq %r8
     popq %r9
-    popq %rbx
-    popq %rbp
+    popq %r10
+    popq %r11
     popq %r12
     popq %r13
     popq %r14
     popq %r15
-    popq %rcx
-    popq %r11
-    movq r3_user_rsp(%rip), %rsp
-    sysretq
+    iretq
 
 .section .bss
 .align 16
@@ -130,6 +204,8 @@ syscall_entry:
 guard_ctx_buf: .skip 80
 .global r3_enter_cr3
 r3_enter_cr3:  .skip 8
+.global r3_cur_cr3
+r3_cur_cr3:    .skip 8
 .global r3_enter_rip
 r3_enter_rip:  .skip 8
 .global r3_enter_rsp

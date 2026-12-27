@@ -5,6 +5,21 @@
 
 ---
 
+## [0.17.0] — 2026-12-27
+
+### Вытесняющая многопоточность, 4-уровневый VMM и POSIX-ядро Linux x86_64 (`lxrun`)
+- **Аппаратное вытеснение потоков Ring 3 ([ring3_asm.inc](ring3_asm.inc), [ring3.h](ring3.h), [kernel.c](kernel.c)):** переназначение PIC 8259 (`0x20..0x2F`), обработчик `PIT IRQ0` (100 Гц, квант 10 мс), единый кадр `r3_trap_frame` с переключением `CR3 = 0x1000` в ядре, сохранением FPU/SSE (`FXSAVE`/`FXRSTOR`) и per-thread TLS (`IA32_FS_BASE`), плюс прерывание зависших процессов по `Ctrl+C`.
+- **Динамический 4-уровневый VMM (`PML4 -> PDPT -> PD -> PT`) и большая память:** поддержка адресов `0x400000..0x7FFFFFFFFFFF` (до 256 МиБ `kheap` при >=768 МиБ ОЗУ, 0 байт утечек при освобождении), запуск как `ET_EXEC`, так и `ET_DYN` (PIE с `DT_RELA` `R_X86_64_RELATIVE`), полноценный стек ABI (`argc`/`argv[]`/`envp[]`/`auxv[]` + `AT_RANDOM`), `SYS_mmap` / `SYS_munmap` / `SYS_mprotect` / `SYS_mremap` / `SYS_brk`.
+- **Потоки и синхронизация Linux ABI:** `SYS_clone` (`CLONE_VM | CLONE_THREAD | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID`), `SYS_futex` (`FUTEX_WAIT`/`FUTEX_WAKE`), `SYS_arch_prctl` (`ARCH_SET_FS`/`ARCH_GET_FS`), `SYS_set_tid_address`, `SYS_gettid`, `SYS_nanosleep`, `SYS_sched_yield`, `SYS_getrandom`, `SYS_exit` (завершение отдельного потока с `clear_child_tid`) и `SYS_exit_group`.
+- **Единый POSIX VFS (64 FD: TTY, RAMFS, потоковый ISO9660, каналы, сокеты):** `open`/`openat`, `stat`/`fstat`/`newfstatat`, `lseek`, `pread64`/`pwrite64`, `readv`/`writev`, `getdents64` (для RAMFS и ISO9660), `getcwd`/`chdir`, `mkdir`/`unlink`/`rename`, `readlink("/proc/self/exe")`, `dup`/`dup2`, `fcntl`, `ioctl`, `pipe`/`pipe2`.
+- **Сетевые BSD-сокеты (UDP/TCP + loopback `127.0.0.1`, [net.h](net.h), [ring3.h](ring3.h)):** перехват входящего UDP (`net_udp_rx_hook`) + локальная доставка `127.0.0.1`, сисколлы `socket`, `bind`, `connect`, `sendto`, `recvfrom`, `getsockname`, `getpeername`, `setsockopt`, `poll`/`ppoll`, `select`.
+- **Многопоточный сетевой тест Linux ELF64 (`/bin/lx_ddnet_test`, [apps/lx_ddnet_test.c](apps/lx_ddnet_test.c)):** настоящий скомпилированный PIE ELF64 бинарник, проверяющий `clone` × 2 потока, per-thread TLS (`%fs:0`), SSE `fxsave`/`fxrstor`, `mmap`/`munmap` 4 МиБ, `getdents64` по ISO9660 `/bin`, `poll` + UDP `127.0.0.1:8303` (`DDNET_PING`/`DDNET_PONG`) и `futex` join.
+
+### Расширение второстепенного формата Windows PE32+ (`winrun`)
+- **Мини-Wine ([pe_loader.h](pe_loader.h)):** добавлены Win32-функции файлов (`CreateFileA`, `ReadFile`, `CloseHandle`, `GetFileSize`, `SetFilePointer`), виртуальной памяти (`VirtualAlloc`, `VirtualFree`), таймеров (`QueryPerformanceCounter`/`Frequency`), критических секций и базовый `ws2_32.dll` (UDP + loopback).
+
+---
+
 ## [0.16.0] — 2026-12-27
 
 ### Исправление мыши
