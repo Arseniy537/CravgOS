@@ -72,7 +72,7 @@ static s64 call_shim(struct r3_proc *pr, u32 sid, u64 a1, u64 a2, u64 a3, u64 a4
 }
 
 int main(void) {
-    CHECK(strcmp(CRAVGOS_VERSION, "0.19.0") == 0);
+    CHECK(strcmp(CRAVGOS_VERSION, "0.20.0") == 0);
     kheap_init(g_heap, sizeof g_heap);
     fs_set_alloc(kmalloc, krealloc, kfree);
     fs_init();
@@ -131,7 +131,7 @@ int main(void) {
         s64 ver_va = call_shim(&pr, SHIM_GL_GETSTRING, GL_VERSION, 0, 0, 0, 0, 0);
         char verbuf[64] = {0};
         CHECK(ver_va >= (s64)R3_SHIM_STR_BASE && r3_copy_str_from_user(&pr, verbuf, sizeof verbuf, (u64)ver_va) > 0);
-        CHECK(strstr(verbuf, "0.19.0") != 0);
+        CHECK(strstr(verbuf, "0.20.0") != 0);
 
         /* 4. OpenGL рендер: glOrtho + glClear + текстурированный GL_QUADS с GL_BLEND */
         call_shim(&pr, SHIM_GL_VIEWPORT, 0, 0, 128, 96, 0, 0);

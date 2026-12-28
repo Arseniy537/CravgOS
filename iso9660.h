@@ -134,7 +134,10 @@ static u32 iso_u32le(const u8 *p) {
     return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
 }
 
-static char iso_up(char c) { return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c; }
+static char iso_up(char c) {
+    if (c == '-') return '_';
+    return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+}
 
 /* сравнение имени ISO9660 (без ";1" и без завершающей точки) с обычным именем без учёта регистра */
 static int iso_name_eq(const char *iso_nm, int iso_len, const char *want, int want_len) {

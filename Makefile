@@ -102,6 +102,11 @@ iso_root/lib/libcravgmath.so: apps/libcravgmath.c tools/mkso.py
 	gcc -m64 -mabi=sysv -shared -nostdlib -fno-builtin -fno-stack-protector -mno-red-zone -mno-stack-arg-probe -fno-asynchronous-unwind-tables -fno-unwind-tables -Os -Wall -Wextra -Wl,--dynamicbase -Wl,--image-base,0x10000000 apps/libcravgmath.c -o apps/libcravgmath.dll
 	$(PYTHON) tools/mkso.py --so apps/libcravgmath.dll $@
 
+iso_root/lib/libcravg_linux.so: apps/libcravg_linux.c apps/lx_rt_sys.h apps/lx_rt_math.h apps/lx_rt_stdio.h apps/lx_rt_pthread.h tools/mkso.py
+	$(PYTHON) -c "import os; os.makedirs('iso_root/lib', exist_ok=True)"
+	gcc -m64 -mabi=sysv -shared -nostdlib -fno-builtin -fno-stack-protector -mno-red-zone -mno-stack-arg-probe -fno-asynchronous-unwind-tables -fno-unwind-tables -O2 -Wall -Wextra -Wno-unused-parameter -Werror=pointer-to-int-cast -Werror=int-to-pointer-cast "-Wl,--dynamicbase" "-Wl,--image-base,0x10000000" "-Wl,-e,__libc_start_main" apps/libcravg_linux.c -o apps/libcravg_linux.dll
+	$(PYTHON) tools/mkso.py --so apps/libcravg_linux.dll $@
+
 iso_root/bin/sdl2_game: apps/sdl2_game.c apps/lx_sys.h tools/mkso.py
 	$(PYTHON) -c "import os; os.makedirs('iso_root/bin', exist_ok=True)"
 	gcc -m64 -mabi=sysv -ffreestanding -fno-builtin -fno-stack-protector -mno-red-zone -mno-stack-arg-probe -fno-asynchronous-unwind-tables -fno-unwind-tables -Os -Wall -Wextra -c apps/sdl2_game.c -o apps/sdl2_game.o
@@ -136,7 +141,7 @@ cravgos.elf: boot_iso.o kernel.o linker_iso.ld
 	$(PYTHON) -c "import subprocess,re; h=subprocess.check_output(['objdump','-h','$@'],text=True); m={n:int(sz,16)+int(vma,16) for n,sz,vma in re.findall(r'\.(\w+)\s+([0-9a-f]+)\s+([0-9a-f]+)',h)}; assert m['bss']<0x90000 and m['bigbss']<0x900000, f'section overflow: {m}'"
 cravgos.img: cravgos.elf
 	objcopy -O binary -R .bigbss -R .reloc $< $@
-cravgos.iso: cravgos.img mkiso.py bootx64.efi $(NATIVE_APPS) iso_root/share/fonts.cfp iso_root/share/demo.wasm iso_root/bin/linux_hello iso_root/bin/lx_ddnet_test iso_root/lib/libcravgmath.so iso_root/bin/sdl2_game iso_root/bin/gl_ddnet_demo iso_root/bin/win_hello.exe
+cravgos.iso: cravgos.img mkiso.py bootx64.efi $(NATIVE_APPS) iso_root/share/fonts.cfp iso_root/share/demo.wasm iso_root/bin/linux_hello iso_root/bin/lx_ddnet_test iso_root/lib/libcravgmath.so iso_root/lib/libcravg_linux.so iso_root/bin/sdl2_game iso_root/bin/gl_ddnet_demo iso_root/bin/win_hello.exe
 	$(PYTHON) mkiso.py cravgos.img $@ bootx64.efi --tree iso_root
 
 # Альтернатива: через GRUB (нужны grub-mkrescue, xorriso)

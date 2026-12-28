@@ -22,8 +22,8 @@ static int nic_link_up(void);
 /* ===================== 1. Intel e1000 / e1000e ===================== */
 struct e1k_rxd { u32 lo, hi; u16 len, csum; u8 status, err; u16 spec; } __attribute__((packed));
 struct e1k_txd { u32 lo, hi; u16 len; u8 cso, cmd, status, css; u16 spec; } __attribute__((packed));
-static volatile struct e1k_rxd e1k_rxr[NIC_RX_N] __attribute__((aligned(128)));
-static volatile struct e1k_txd e1k_txr[NIC_TX_N] __attribute__((aligned(128)));
+static volatile struct e1k_rxd e1k_rxr[NIC_RX_N] __attribute__((aligned(128))) XBSS;
+static volatile struct e1k_txd e1k_txr[NIC_TX_N] __attribute__((aligned(128))) XBSS;
 static volatile u32 *e1k_mmio;
 static u32 e1k_rx_cur, e1k_tx_cur;
 
@@ -180,8 +180,8 @@ static int rtl8139_init_dev(u32 b, u32 d, u32 f, u32 id) {
 
 /* ===================== 3. Realtek RTL8168 / RTL8169 / RTL8111 (GbE) ===================== */
 struct r8169_desc { u32 opts1, opts2, addr_lo, addr_hi; } __attribute__((packed));
-static volatile struct r8169_desc r69_rx[NIC_RX_N] __attribute__((aligned(256)));
-static volatile struct r8169_desc r69_tx[NIC_TX_N] __attribute__((aligned(256)));
+static volatile struct r8169_desc r69_rx[NIC_RX_N] __attribute__((aligned(256))) XBSS;
+static volatile struct r8169_desc r69_tx[NIC_TX_N] __attribute__((aligned(256))) XBSS;
 static volatile u8 *r69_mmio;
 static u16 r69_io;
 static u32 r69_rx_cur, r69_tx_cur;

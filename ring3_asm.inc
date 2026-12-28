@@ -54,8 +54,12 @@ guard_restore:
 ring3_enter:
     cli
     xorw %ax, %ax
-    movw %ax, %fs             /* сбрасываем FS/GS один раз, дальше FS_BASE задаётся через MSR 0xC0000100 */
+    movw %ax, %fs             /* сбрасываем селектор FS/GS, затем выставляем IA32_FS_BASE из r3_enter_fs */
     movw %ax, %gs
+    movl $0xC0000100, %ecx
+    movl r3_enter_fs(%rip), %eax
+    movl r3_enter_fs+4(%rip), %edx
+    wrmsr
     movq r3_kern_rsp(%rip), %rsp
     pushq $0x1B               /* +152: ss (User Data, DPL=3) */
     pushq r3_enter_rsp(%rip)  /* +144: rsp */
@@ -210,6 +214,8 @@ r3_cur_cr3:    .skip 8
 r3_enter_rip:  .skip 8
 .global r3_enter_rsp
 r3_enter_rsp:  .skip 8
+.global r3_enter_fs
+r3_enter_fs:   .skip 8
 .global r3_user_rsp
 r3_user_rsp:   .skip 8
 .global r3_kern_rsp

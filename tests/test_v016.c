@@ -120,7 +120,7 @@ static int install_bundle_file(const char *stp_path) {
 static u8 g_heap[16 * 1024 * 1024];
 
 int main(void) {
-    CHECK(strcmp(CRAVGOS_VERSION, "0.19.0") == 0 || strcmp(CRAVGOS_VERSION, "0.18.0") == 0 || strcmp(CRAVGOS_VERSION, "0.17.0") == 0 || strcmp(CRAVGOS_VERSION, "0.16.0") == 0);
+    CHECK(strcmp(CRAVGOS_VERSION, "0.20.0") == 0 || strcmp(CRAVGOS_VERSION, "0.18.0") == 0 || strcmp(CRAVGOS_VERSION, "0.17.0") == 0 || strcmp(CRAVGOS_VERSION, "0.16.0") == 0);
     kheap_init(g_heap, sizeof g_heap);
     fs_set_alloc(kmalloc, krealloc, kfree);
     fs_init();

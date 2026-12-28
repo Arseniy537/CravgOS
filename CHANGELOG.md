@@ -5,6 +5,22 @@
 
 ---
 
+## [0.20.0] — 2026-12-28
+
+### Универсальный Ring 3 Linux x86_64 рантайм (`/lib/libcravg_linux.so`) и запуск настоящего `DDNet-Server` 20.3
+- **Единый Ring 3 рантайм `/lib/libcravg_linux.so` ([apps/libcravg_linux.c](apps/libcravg_linux.c), [apps/lx_rt_sys.h](apps/lx_rt_sys.h), [apps/lx_rt_math.h](apps/lx_rt_math.h), [apps/lx_rt_stdio.h](apps/lx_rt_stdio.h), [apps/lx_rt_pthread.h](apps/lx_rt_pthread.h)):** чистая 64-битная LP64 SysV ABI shared-библиотека (326 экспортируемых символов с аппаратной SSE2/x87 математикой, 0 байт в ядерном `.bss`), закрывающая зависимости `libc.so.6`, `libm.so.6`, `libpthread.so.0`, `libcurl.so.4` и `ld-linux-x86-64.so.2`:
+  - `__libc_start_main` (запуск `.init_array` конструкторов C++ / `main` / `__cxa_atexit` / `environ` / `getauxval`), потокобезопасный `malloc`/`calloc`/`realloc`/`free`/`posix_memalign` поверх `mmap`.
+  - Полные `FILE*` (`stdin`/`stdout`/`stderr`, `fopen64`/`fread`/`fwrite`/`fseeko64`/`ftello64`/`vsnprintf`/`fprintf`/`__isoc99_sscanf`), `opendir`/`readdir64`/`__xstat64`/`__fxstat64`/`__lxstat64`/`__fxstatat64`.
+  - Настоящие `pthread_create`/`join`/`detach`/`mutex`/`cond`/`once`/`key`/`getattr_np` + `sem_*` поверх `SYS_clone` + `SYS_futex` + per-thread TLS/TCB.
+  - Полная аппаратная `libm` (`sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`atan2`/`sincosf`/`sinh`/`cosh`/`tanh`/`exp`/`log`/`log2`/`log10`/`pow`), `ctype`/`locale`/`wchar`/`iconv`/`qsort`, BSD-сокеты + `getaddrinfo`/`inet_pton` и прослойка `libcurl.so.4` (22 функции).
+- **Обновление динамического загрузчика ELF64 и ядра Ring 3 ([ring3.h](ring3.h), [ring3_asm.inc](ring3_asm.inc), [tools/mkso.py](tools/mkso.py), [iso9660.h](iso9660.h)):**
+  - `PT_TLS` Variant II x86_64 TLS + glibc TCB (`%fs:0` self-ptr, DTV, `%fs:0x28` stack canary, сохранение `IA32_FS_BASE` в `ring3_enter` после сброса `%fs`, запрос `arch_prctl(0x2001)` для дочерних потоков `pthread_create`).
+  - Поддержка `R_X86_64_COPY` (для `stdout`), реальная хеш-таблица `DT_HASH` (`nbucket=257`, O(1) поиск символов), автоподгрузка `/lib/libcravg_linux.so`, стек Ring 3 увеличен до `512` КиБ (`R3_STACK_PAGES=128`), `R3_MAX_SO=24`, 16-байтное выравнивание `pr->threads` для `FXSAVE`.
+  - Устройства `/dev/null` и `/dev/urandom`, системные вызовы `listen`/`accept`/`accept4`/`sendmsg`/`recvmsg`/`socketpair`/`flock`/`fsync`/`fdatasync`/`ftruncate`/`chmod`/`chown`/`prctl`/`utimensat`/`fallocate`/`kill`/`tgkill`/`setsid`/`setpgid`, `fcntl(F_GETLK -> F_UNLCK)` для SQLite3, дренаж клавиатуры для мгновенного `Ctrl+C`, нормализация `-`/`_` в `iso9660.h`, кавычки и вывод `cr2`/`ret0` в `lxrun`.
+- **Настоящий немодифицированный `DDNet-Server` 20.3 (`/opt/ddnet/ddnet_server`, [capp.h](capp.h)):** официальный 5.25 МиБ Linux x86_64 бинарник DDNet 20.3 (`dm1.map`, `storage.cfg`, `cravg_demo.cfg`) запускается напрямую без перекомпиляции (`lxrun /opt/ddnet/ddnet_server -f /opt/ddnet/cravg_demo.cfg` или из `CravgStore`), инициализирует C++/Rust движок, потоки, `dm1.map`, UDP-сервер `8303` и RCON с `0` неразрешённых символов.
+
+---
+
 ## [0.19.0] — 2026-12-27
 
 ### Программный OpenGL (`libGL.so.1`) и `SDL_GL_*` для Linux x86_64 ELF64

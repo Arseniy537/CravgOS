@@ -1,4 +1,4 @@
-# Архитектура Cravgos 0.19.0 (`x86_64`)
+# Архитектура Cravgos 0.20.0 (`x86_64`)
 
 ## 1. Загрузка и карта памяти
 
@@ -24,7 +24,7 @@
 | [kheap.h](kheap.h) | Динамическая куча (`kmalloc`/`kcalloc`/`krealloc`/`kfree`/`kmalloc_aligned`) с объединением блоков |
 | [iso9660.h](iso9660.h) | Драйвер ATAPI CD-ROM (PIO `READ(12)`) и парсер ISO9660 для чтения файлов > 8192 Б (`/bin/*.elf`, `/share/*`) |
 | [cravg_abi.h](cravg_abi.h), [elf.h](elf.h), [capp.h](capp.h) | ABI v2 (`now_us`, `key_down`, PCM-стрим, уведомления, локаль), загрузчик ELF64 (`ET_DYN`), единая система приложений `.capp` (`CAPP1`), реестр и ассоциации файлов |
-| [ring3.h](ring3.h), [sdl2_shim.h](sdl2_shim.h), [ring3_asm.inc](ring3_asm.inc), [pe_loader.h](pe_loader.h) | Защита от падений (`CrashGuard`), 64-битный Ring 3 (PIT IRQ0 100 Гц вытеснение + `FXSAVE` + `FS_BASE`), динамический 4-уровневый VMM (`mmap`/`brk`), **динамический загрузчик `.so` (`DT_NEEDED`, PLT/GOT, `dlopen`/`dlsym`) + `libSDL2-2.0.so.0` shim**, планировщик потоков (`clone`/`futex`), POSIX VFS + BSD UDP/TCP сокеты (`lxrun`) и Windows PE32+ мини-Wine (`winrun`) |
+| [ring3.h](ring3.h), [sdl2_shim.h](sdl2_shim.h), [gl_shim.h](gl_shim.h), [ring3_asm.inc](ring3_asm.inc), [pe_loader.h](pe_loader.h), [apps/libcravg_linux.c](apps/libcravg_linux.c) | Защита от падений (`CrashGuard`), 64-битный Ring 3 (`PIT IRQ0` 100 Гц + `FXSAVE` + `PT_TLS` TCB/canary), 4-уровневый VMM (`mmap`/`brk`), динамический загрузчик `.so` (`DT_NEEDED`, O(1) `DT_HASH`, `DT_GNU_HASH`, `R_X86_64_COPY`, `dlopen`/`dlsym`), единый Ring 3 Linux-рантайм `/lib/libcravg_linux.so` (`libc`/`libm`/`libpthread`/`libcurl`), `libSDL2-2.0.so.0` + программный OpenGL (`libGL.so.1`), POSIX VFS (`/dev/null`, `/dev/urandom`, ISO9660, BSD-сокеты, `lxrun` с поддержкой реального `DDNet-Server` 20.3) и Windows PE32+ мини-Wine (`winrun`) |
 | [sdk/](sdk/), [apps/](apps/), [third_party/litehtml/](third_party/litehtml/) | UI-тулкит `cravg_ui.h`, многоязычный SDK (C/C++, Rust, Zig, WASM) и нативные ELF64-приложения (`liteweb.elf`, `cravgstore.elf`, `cravgview.elf`, `cravgmedia.elf`, `cravgemu.elf`, `cravgwasm.elf`) |
 | [kernel.c](kernel.c) | Точка входа `kmain()`, прерывания/IDT, клавиатура/мышь, PCI, шелл, команды, классический `gui` и клей между подсистемами |
 | [fs.h](fs.h) | Динамическая иерархическая RAMFS в `kheap` (`256` узлов, имена до 47 символов, **безлимитный размер файлов**) |

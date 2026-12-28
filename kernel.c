@@ -3089,7 +3089,7 @@ static int web_c_link(int id, char *out, int max) {
 /* Асинхронная пошаговая загрузка + декодирование изображений в gfx.surface */
 enum { WS_IDLE = 0, WS_LOCAL, WS_NETCONF, WS_HTTP, WS_IMAGES, WS_DONE, WS_ERR };
 struct web_img_item { int surf, w, h, line, rows, lk, claimed; char alt[40]; };
-static struct web_img_item web_imgs[IMG_MAX];
+static struct web_img_item web_imgs[IMG_MAX] XBSS;
 static int web_img_n, ws_state, ws_img_k, ws_img_phase, ws_nl, ws_nlk;
 static u32 ws_t0;
 static const char *ws_save_accept;
@@ -3649,6 +3649,8 @@ static u8 *lua_vm_save_ptr(int depth) {
 extern int guard_save(void);
 static volatile int guard_active = 0, guard_is_exit = 0, guard_exit_code = 0;
 static volatile u64 guard_vec = 0, guard_err = 0, guard_rip = 0, guard_cr2 = 0;
+static volatile u64 guard_rsp XBSS, guard_ret0 XBSS;
+static volatile u32 guard_syscalls XBSS, guard_unres XBSS;
 #define GUARD_VARS_DEFINED
 #define ELF_CRASH_GUARD
 #include "elf.h"
@@ -4415,11 +4417,29 @@ static u8 *compat_read_file(const char *path, u32 *sz_out) {
     }
     return b;
 }
+static char *lx_tok(char **p) {
+    char *s = *p;
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s) { *p = s; return 0; }
+    if (*s == '"') {
+        s++;
+        char *st = s;
+        while (*s && *s != '"') s++;
+        if (*s == '"') *s++ = 0;
+        *p = s;
+        return st;
+    }
+    char *st = s;
+    while (*s && *s != ' ' && *s != '\t') s++;
+    if (*s) *s++ = 0;
+    *p = s;
+    return st;
+}
 static void cmd_lxrun(char *args) {
     const char *av[12];
     int ac = 0;
     char *t;
-    while (ac < 12 && (t = tok(&args))) av[ac++] = t;
+    while (ac < 12 && (t = lx_tok(&args))) av[ac++] = t;
     if (ac == 0) { av[0] = "/bin/linux_hello"; ac = 1; }
     const char *path = av[0];
     u32 sz = 0;
@@ -4432,6 +4452,12 @@ static void cmd_lxrun(char *args) {
         puts("lxrun: "); puts(err); puts(" (vec="); putu((u32)(-100 - rc));
         puts(" rip=0x");
         for (int sh = 60; sh >= 0; sh -= 4) putc("0123456789abcdef"[(guard_rip >> sh) & 15]);
+        puts(" cr2=0x");
+        for (int sh = 60; sh >= 0; sh -= 4) putc("0123456789abcdef"[(guard_cr2 >> sh) & 15]);
+        puts(" ret0=0x");
+        for (int sh = 60; sh >= 0; sh -= 4) putc("0123456789abcdef"[(guard_ret0 >> sh) & 15]);
+        puts(" sys="); putu(guard_syscalls);
+        puts(" unres="); putu(guard_unres);
         puts(")\n");
     }
     else if (rc < 0 && err[0]) { puts("lxrun: "); puts(err); putc('\n'); }
@@ -5092,6 +5118,7 @@ void exception_handler(struct exc_frame *f) {
         guard_vec = f->vec;
         guard_err = f->err;
         guard_rip = f->rip;
+        guard_rsp = f->rsp;
         guard_cr2 = cr2;
         guard_is_exit = 0;
         guard_active = 0;

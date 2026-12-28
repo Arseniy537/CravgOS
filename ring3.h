@@ -23,12 +23,13 @@
 #define R3_USER_LIMIT  0x00007FFFFFFFFFFFULL
 #define R3_PIE_BASE    0x0000555555554000ULL
 #define R3_MMAP_BASE   0x00007F0000000000ULL
-#define R3_MMAP_LIMIT  0x00007F7FFFFFFFFFULL
+#define R3_MMAP_LIMIT  0x00007F7EFFFFFFFFULL
+#define R3_TLS_BASE    0x00007F7F00000000ULL
 #define R3_SO_BASE       0x00007F8000000000ULL
 #define R3_SHIM_BASE     0x00007FE000000000ULL
 #define R3_SHIM_STR_BASE (R3_SHIM_BASE + 0x4000ULL)
 #define R3_STACK_TOP     0x00007FFFFFF00000ULL
-#define R3_STACK_PAGES 16u
+#define R3_STACK_PAGES 128u
 #define R3_BRK_BASE    0x00600000ULL
 #define R3_BRK_MAX_OFF 0x10000000ULL  /* до 256 МиБ на brk */
 
@@ -36,9 +37,10 @@
 #define R3_MAX_FDS     64
 #define R3_MAX_SOCKS   16
 #define R3_MAX_PIPES   8
-#define R3_MAX_SO      16
+#define R3_MAX_SO      24
 
 /* Динамические теги и релокации ELF64 (x86_64) */
+#define LX_PT_TLS       7u
 #define LX_DT_NEEDED    1
 #define LX_DT_PLTRELSZ  2
 #define LX_DT_HASH      4
@@ -49,6 +51,7 @@
 #define LX_DT_JMPREL    23
 #define LX_DT_GNU_HASH  0x6ffffef5LL
 #define LX_R_X86_64_64        1u
+#define LX_R_X86_64_COPY      5u
 #define LX_R_X86_64_GLOB_DAT  6u
 #define LX_R_X86_64_JUMP_SLOT 7u
 
@@ -70,6 +73,9 @@ struct r3_so {
     u64 strtab_va;
     u64 strsz;
     u32 nsyms;
+    u64 hash_va;
+    u32 hash_nbuckets;
+    u32 hash_nchains;
 };
 struct r3_sdl_state;
 struct r3_gl_state;
@@ -109,18 +115,28 @@ struct r3_gl_state;
 #define LX_SYS_getpid          39
 #define LX_SYS_socket          41
 #define LX_SYS_connect         42
+#define LX_SYS_accept          43
 #define LX_SYS_sendto          44
 #define LX_SYS_recvfrom        45
+#define LX_SYS_sendmsg         46
+#define LX_SYS_recvmsg         47
 #define LX_SYS_shutdown        48
 #define LX_SYS_bind            49
+#define LX_SYS_listen          50
 #define LX_SYS_getsockname     51
 #define LX_SYS_getpeername     52
+#define LX_SYS_socketpair      53
 #define LX_SYS_setsockopt      54
 #define LX_SYS_getsockopt      55
 #define LX_SYS_clone           56
 #define LX_SYS_exit            60
+#define LX_SYS_kill            62
 #define LX_SYS_uname           63
 #define LX_SYS_fcntl           72
+#define LX_SYS_flock           73
+#define LX_SYS_fsync           74
+#define LX_SYS_fdatasync       75
+#define LX_SYS_ftruncate       77
 #define LX_SYS_getcwd          79
 #define LX_SYS_chdir           80
 #define LX_SYS_rename          82
@@ -128,6 +144,11 @@ struct r3_gl_state;
 #define LX_SYS_rmdir           84
 #define LX_SYS_unlink          87
 #define LX_SYS_readlink        89
+#define LX_SYS_chmod           90
+#define LX_SYS_fchmod          91
+#define LX_SYS_chown           92
+#define LX_SYS_fchown          93
+#define LX_SYS_lchown          94
 #define LX_SYS_umask           95
 #define LX_SYS_gettimeofday    96
 #define LX_SYS_getrlimit       97
@@ -136,18 +157,24 @@ struct r3_gl_state;
 #define LX_SYS_getgid          104
 #define LX_SYS_geteuid         107
 #define LX_SYS_getegid         108
+#define LX_SYS_setpgid         109
 #define LX_SYS_getppid         110
+#define LX_SYS_setsid          112
 #define LX_SYS_sigaltstack     131
+#define LX_SYS_prctl           157
 #define LX_SYS_arch_prctl      158
 #define LX_SYS_gettid          186
+#define LX_SYS_tkill           200
 #define LX_SYS_futex           202
 #define LX_SYS_sched_getaff    204
 #define LX_SYS_getdents64      217
 #define LX_SYS_set_tid_address 218
+#define LX_SYS_fadvise64       221
 #define LX_SYS_clock_gettime   228
 #define LX_SYS_clock_getres    229
 #define LX_SYS_clock_nanosleep 230
 #define LX_SYS_exit_group      231
+#define LX_SYS_tgkill          234
 #define LX_SYS_openat          257
 #define LX_SYS_mkdirat         258
 #define LX_SYS_newfstatat      262
@@ -155,6 +182,9 @@ struct r3_gl_state;
 #define LX_SYS_readlinkat      267
 #define LX_SYS_faccessat       269
 #define LX_SYS_ppoll           271
+#define LX_SYS_utimensat       280
+#define LX_SYS_fallocate       285
+#define LX_SYS_accept4         288
 #define LX_SYS_dup3            292
 #define LX_SYS_pipe2           293
 #define LX_SYS_prlimit64       302
@@ -227,12 +257,14 @@ struct r3_thread {
 };
 
 /* Типы файловых дескрипторов */
-#define R3_FD_NONE  0
-#define R3_FD_TTY   1
-#define R3_FD_RAMFS 2
-#define R3_FD_ISO   3
-#define R3_FD_PIPE  4
-#define R3_FD_SOCK  5
+#define R3_FD_NONE     0
+#define R3_FD_TTY      1
+#define R3_FD_RAMFS    2
+#define R3_FD_ISO      3
+#define R3_FD_PIPE     4
+#define R3_FD_SOCK     5
+#define R3_FD_DEVNULL  6
+#define R3_FD_DEVURAND 7
 
 struct r3_fd {
     u8  type;
@@ -287,6 +319,12 @@ struct r3_proc {
     int n_threads;
     u32 irq_switches;
     u32 syscalls_cnt;
+    u64 tls_src_va;
+    u64 tls_filesz;
+    u64 tls_memsz;
+    u64 tls_fs_base;
+    u32 unres_cnt;
+    char unres_last[64];
     char cwd[128];
     char exe_path[128];
     struct r3_thread *threads; /* [R3_MAX_THREADS] */
@@ -308,7 +346,7 @@ extern void ring3_enter(void) __attribute__((noreturn));
 extern void syscall_entry(void);
 extern void irq0_entry(void);
 extern void irq_spurious_entry(void);
-extern u64  r3_enter_cr3, r3_cur_cr3, r3_enter_rip, r3_enter_rsp, r3_user_rsp, r3_kern_rsp;
+extern u64  r3_enter_cr3, r3_cur_cr3, r3_enter_rip, r3_enter_rsp, r3_enter_fs, r3_user_rsp, r3_kern_rsp;
 
 static u8 r3_kstack[8192] __attribute__((aligned(16)));
 static u8 r3_tss[104] __attribute__((aligned(16)));
@@ -443,7 +481,8 @@ static int r3_vmm_create(struct r3_proc *pr) {
     pr->pdpt = (u64 *)kmalloc_aligned(4096, 4096);
     pr->pd0  = (u64 *)kmalloc_aligned(4096, 4096);
     u64 *pt4 = (u64 *)kmalloc_aligned(4096, 4096);
-    pr->threads = (struct r3_thread *)kcalloc(R3_MAX_THREADS, sizeof(struct r3_thread));
+    pr->threads = (struct r3_thread *)kmalloc_aligned(R3_MAX_THREADS * sizeof(struct r3_thread), 16);
+    if (pr->threads) for (u64 i = 0; i < (u64)(R3_MAX_THREADS * sizeof(struct r3_thread)); i++) ((u8 *)pr->threads)[i] = 0;
     pr->fds     = (struct r3_fd *)kcalloc(R3_MAX_FDS, sizeof(struct r3_fd));
     pr->socks   = (struct r3_sock *)kcalloc(R3_MAX_SOCKS, sizeof(struct r3_sock));
     pr->pipes   = (struct r3_pipe *)kcalloc(R3_MAX_PIPES, sizeof(struct r3_pipe));
@@ -455,7 +494,7 @@ static int r3_vmm_create(struct r3_proc *pr) {
         if (pr->pd0) kfree_aligned(pr->pd0);
         if (pr->pdpt) kfree_aligned(pr->pdpt);
         if (pr->pml4) kfree_aligned(pr->pml4);
-        if (pr->threads) kfree(pr->threads);
+        if (pr->threads) kfree_aligned(pr->threads);
         if (pr->fds) kfree(pr->fds);
         if (pr->socks) kfree(pr->socks);
         if (pr->pipes) kfree(pr->pipes);
@@ -663,7 +702,7 @@ static void r3_vmm_destroy(struct r3_proc *pr) {
     if (pr->gl)      { r3_gl_free(pr->gl); kfree(pr->gl); }
     if (pr->sdl)     { r3_sdl_free(pr->sdl); kfree(pr->sdl); }
     if (pr->sos)     kfree(pr->sos);
-    if (pr->threads) kfree(pr->threads);
+    if (pr->threads) kfree_aligned(pr->threads);
     if (pr->fds)     kfree(pr->fds);
     if (pr->socks)   kfree(pr->socks);
     if (pr->pipes)   kfree(pr->pipes);
@@ -705,8 +744,38 @@ static u64 r3_shim_trampoline(struct r3_proc *pr, u32 sid) {
     return va;
 }
 
+static u32 r3_elf_hash(const char *s) {
+    u32 h = 0;
+    while (*s) {
+        h = (h << 4) + (u8)*s++;
+        u32 g = h & 0xF0000000u;
+        if (g) h ^= g >> 24;
+        h &= ~g;
+    }
+    return h;
+}
+
 static u64 r3_so_find_sym(struct r3_proc *pr, struct r3_so *so, const char *name) {
     if (!so || !so->used || so->is_virtual || !so->symtab_va || !so->strtab_va) return 0;
+    if (so->hash_va && so->hash_nbuckets > 1u && so->hash_nchains > 0) {
+        u32 b = r3_elf_hash(name) % so->hash_nbuckets;
+        u32 idx = 0;
+        u64 bva = so->hash_va + 8ULL + (u64)b * 4ULL;
+        u64 cva = so->hash_va + 8ULL + (u64)so->hash_nbuckets * 4ULL;
+        if (r3_copy_from_user(pr, &idx, bva, 4) == 0) {
+            for (u32 steps = 0; idx != 0 && idx < so->hash_nchains && steps < 64u; steps++) {
+                struct r3_elf64_sym sym;
+                if (r3_copy_from_user(pr, &sym, so->symtab_va + (u64)idx * 24ULL, 24) < 0) break;
+                if (sym.st_shndx != 0 && sym.st_value != 0) {
+                    char sn[96];
+                    if (r3_copy_str_from_user(pr, sn, sizeof sn, so->strtab_va + sym.st_name) >= 0 && r3_streq(sn, name))
+                        return so->base + sym.st_value;
+                }
+                if (r3_copy_from_user(pr, &idx, cva + (u64)idx * 4ULL, 4) < 0) break;
+            }
+            return 0;
+        }
+    }
     u32 max_n = so->nsyms ? so->nsyms : 256u;
     if (max_n > 2048u) max_n = 2048u;
     for (u32 i = 1; i < max_n; i++) {
@@ -775,10 +844,26 @@ static long long r3_dyn_dlopen(struct r3_proc *pr, const char *name) {
     for (int i = 0; i < R3_MAX_SO; i++) if (!pr->sos[i].used) { slot = i; break; }
     if (slot < 0) return 0;
 
-    /* Виртуальные системные библиотеки (SDL2 / OpenGL / libdl / libc / libpthread / libm / ld-linux) */
+    /* Виртуальные системные библиотеки (SDL2 / OpenGL / libdl) и Ring 3 рантайм (/lib/libcravg_linux.so) */
+    int is_lx_rt = (r3_substr(name, "libc.so") || r3_substr(name, "libpthread") ||
+                    r3_substr(name, "libm.so") || r3_substr(name, "libcurl") || r3_substr(name, "ld-linux"));
+    if (is_lx_rt) {
+        /* Подгружаем единый Ring 3 Linux-рантайм /lib/libcravg_linux.so один раз на процесс (если он есть на диске) */
+        int rt_loaded = 0;
+        for (int i = 0; i < R3_MAX_SO; i++) {
+            if (pr->sos[i].used && r3_streq(pr->sos[i].name, "/lib/libcravg_linux.so")) { rt_loaded = 1; break; }
+        }
+        if (!rt_loaded) (void)r3_dyn_dlopen(pr, "/lib/libcravg_linux.so");
+        slot = -1;
+        for (int i = 0; i < R3_MAX_SO; i++) if (!pr->sos[i].used) { slot = i; break; }
+        if (slot < 0) return 0;
+        pr->sos[slot].used = 1;
+        pr->sos[slot].is_virtual = 1;
+        r3_scpy(pr->sos[slot].name, sizeof pr->sos[slot].name, name);
+        return (long long)(slot + 1);
+    }
     if (r3_substr(name, "libSDL2") || r3_substr(name, "libGL") || r3_substr(name, "libEGL") ||
-        r3_substr(name, "libGLES") || r3_substr(name, "libdl") || r3_substr(name, "libc.so") ||
-        r3_substr(name, "libpthread") || r3_substr(name, "libm.so") || r3_substr(name, "ld-linux")) {
+        r3_substr(name, "libGLES") || r3_substr(name, "libdl")) {
         pr->sos[slot].used = 1;
         pr->sos[slot].is_virtual = 1;
         r3_scpy(pr->sos[slot].name, sizeof pr->sos[slot].name, name);
@@ -830,7 +915,14 @@ static long long r3_dyn_dlopen(struct r3_proc *pr, const char *name) {
         if (hash_v) {
             u64 hva = (hash_v >= base) ? hash_v : (base + hash_v);
             u32 hhdr[2] = {0, 0};
-            if (r3_copy_from_user(pr, hhdr, hva, 8) == 0) so->nsyms = hhdr[1];
+            if (r3_copy_from_user(pr, hhdr, hva, 8) == 0) {
+                so->nsyms = hhdr[1];
+                if (hhdr[0] > 0 && hhdr[0] <= 4096u && hhdr[1] > 0 && hhdr[1] <= 8192u) {
+                    so->hash_va = hva;
+                    so->hash_nbuckets = hhdr[0];
+                    so->hash_nchains = hhdr[1];
+                }
+            }
         } else if (gnu_hash_v) {
             u64 gva = (gnu_hash_v >= base) ? gnu_hash_v : (base + gnu_hash_v);
             u32 gh[4] = {0, 0, 0, 0};
@@ -882,8 +974,25 @@ static void r3_apply_rela_table(struct r3_proc *pr, u64 load_bias, u64 rva, u64 
         if (rtype == R_X86_64_RELATIVE) {
             u64 val = load_bias + (u64)r.r_addend;
             r3_copy_to_user(pr, load_bias + r.r_offset, &val, 8);
+        } else if (rtype == LX_R_X86_64_COPY) {
+            if (!symtab || !strtab || !symi) continue;
+            struct r3_elf64_sym sym;
+            if (r3_copy_from_user(pr, &sym, symtab + (u64)symi * 24ULL, 24) < 0) continue;
+            char sn[96];
+            if (r3_copy_str_from_user(pr, sn, sizeof sn, strtab + sym.st_name) < 0) continue;
+            u64 target = r3_dyn_resolve_sym(pr, sn);
+            if (target) {
+                u64 csz = sym.st_size ? sym.st_size : 8ULL;
+                if (csz > 256ULL) csz = 256ULL;
+                u8 cbuf[256];
+                if (r3_copy_from_user(pr, cbuf, target, csz) == 0)
+                    r3_copy_to_user(pr, load_bias + r.r_offset, cbuf, csz);
+            } else if ((sym.st_info >> 4) != 2u) {
+                pr->unres_cnt++;
+                r3_scpy(pr->unres_last, sizeof pr->unres_last, sn);
+            }
         } else if (rtype == LX_R_X86_64_GLOB_DAT || rtype == LX_R_X86_64_JUMP_SLOT || rtype == LX_R_X86_64_64) {
-            if (!symtab || !strtab) continue;
+            if (!symtab || !strtab || !symi) continue;
             struct r3_elf64_sym sym;
             if (r3_copy_from_user(pr, &sym, symtab + (u64)symi * 24ULL, 24) < 0) continue;
             char sn[96];
@@ -893,6 +1002,9 @@ static void r3_apply_rela_table(struct r3_proc *pr, u64 load_bias, u64 rva, u64 
             if (target) {
                 if (rtype == LX_R_X86_64_64) target += (u64)r.r_addend;
                 r3_copy_to_user(pr, load_bias + r.r_offset, &target, 8);
+            } else if ((sym.st_info >> 4) != 2u) {
+                pr->unres_cnt++;
+                r3_scpy(pr->unres_last, sizeof pr->unres_last, sn);
             }
         }
     }
@@ -903,7 +1015,7 @@ static int r3_dyn_relocate_obj(struct r3_proc *pr, u64 load_bias, u64 dyn_va, u6
     u64 rela_off = 0, rela_sz = 0, rela_ent = 24;
     u64 jmprel = 0, pltrelsz = 0;
     u64 symtab = 0, strtab = 0;
-    u64 needed[8]; int n_need = 0;
+    u64 needed[20]; int n_need = 0;
 
     for (u64 p = 0; p + 16 <= dyn_sz; p += 16) {
         struct elf64_dyn d;
@@ -915,7 +1027,7 @@ static int r3_dyn_relocate_obj(struct r3_proc *pr, u64 load_bias, u64 dyn_va, u6
         else if (d.d_tag == LX_DT_PLTRELSZ) pltrelsz = d.d_val;
         else if (d.d_tag == LX_DT_SYMTAB) symtab = d.d_val;
         else if (d.d_tag == LX_DT_STRTAB) strtab = d.d_val;
-        else if (d.d_tag == LX_DT_NEEDED && n_need < 8) needed[n_need++] = d.d_val;
+        else if (d.d_tag == LX_DT_NEEDED && n_need < 20) needed[n_need++] = d.d_val;
     }
     if (symtab && symtab < load_bias) symtab += load_bias;
     if (strtab && strtab < load_bias) strtab += load_bias;
@@ -1111,6 +1223,17 @@ static int r3_open_path(struct r3_proc *pr, const char *raw_path, int flags) {
     int fd = r3_alloc_fd(pr, 3);
     if (fd < 0) return -LX_EMFILE;
 
+    if (r3_streq(path, "/dev/null")) {
+        pr->fds[fd].type = R3_FD_DEVNULL;
+        r3_scpy(pr->fds[fd].path, sizeof pr->fds[fd].path, path);
+        return fd;
+    }
+    if (r3_streq(path, "/dev/urandom") || r3_streq(path, "/dev/random")) {
+        pr->fds[fd].type = R3_FD_DEVURAND;
+        r3_scpy(pr->fds[fd].path, sizeof pr->fds[fd].path, path);
+        return fd;
+    }
+
     int fi = fs_resolve(path);
     if (fi < 0 && (flags & 0x40)) { /* O_CREAT */
         fi = fs_create(path, 0);
@@ -1141,6 +1264,10 @@ static int r3_open_path(struct r3_proc *pr, const char *raw_path, int flags) {
 static int r3_stat_path(struct r3_proc *pr, const char *raw_path, u8 st[144]) {
     char path[128];
     r3_norm_path(pr, raw_path, path, sizeof path);
+    if (r3_streq(path, "/dev/null") || r3_streq(path, "/dev/urandom") || r3_streq(path, "/dev/random")) {
+        r3_fill_stat(st, 50000ULL, 0020000u | 0666u, 0);
+        return 0;
+    }
     int fi = fs_resolve(path);
     if (fi >= 0) {
         r3_fill_stat(st, (u64)(fi + 1), fsn[fi].dir ? (0040000u | 0755u) : (0100000u | 0644u), fsn[fi].size);
@@ -1207,9 +1334,14 @@ static void r3_switch_thread(struct r3_proc *pr, struct r3_trap_frame *f, int sa
         net_poll();
 #endif
         r3_wake_timers(pr, now);
-        if ((inb(0x64) & 1) && key_poll() == 3) { /* Ctrl+C прерывает зависший процесс */
-            guard_is_exit = 1; guard_exit_code = 130; guard_active = 0;
-            guard_restore();
+        if (!pr->sdl || !pr->sdl->inited) {
+            for (int k = 0; k < 8 && (inb(0x64) & 0x21) == 0x01; k++) {
+                int kp = key_poll();
+                if (kp == 3 || (ctrl_ && (kp == 'c' || kp == 'C' || kbase == 'c'))) { /* Ctrl+C */
+                    guard_is_exit = 1; guard_exit_code = 130; guard_active = 0;
+                    guard_restore();
+                }
+            }
         }
         nxt = r3_find_next_runnable(pr);
         if (nxt < 0) __asm__ volatile("pause");
@@ -1268,6 +1400,25 @@ static long long r3_fd_read(struct r3_proc *pr, int fd, u64 ubuf, u64 cnt, int u
     if (cnt == 0) return 0;
     if (!r3_va_ok(ubuf, cnt)) return -LX_EFAULT;
     struct r3_fd *f = &pr->fds[fd];
+    if (f->type == R3_FD_DEVNULL) return 0;
+    if (f->type == R3_FD_DEVURAND) {
+        u8 tmp[256];
+        u64 done = 0;
+        static u32 r3_dev_prng = 0xC0FFEE42u;
+        while (done < cnt) {
+            u64 ch = cnt - done; if (ch > sizeof tmp) ch = sizeof tmp;
+            for (u64 i = 0; i < ch; i++) {
+                r3_dev_prng ^= r3_dev_prng << 13; r3_dev_prng ^= r3_dev_prng >> 17; r3_dev_prng ^= r3_dev_prng << 5;
+#ifndef RING3_NO_HW
+                r3_dev_prng ^= rdtsc32();
+#endif
+                tmp[i] = (u8)(r3_dev_prng & 0xFFu);
+            }
+            if (r3_copy_to_user(pr, ubuf + done, tmp, ch) < 0) return -LX_EFAULT;
+            done += ch;
+        }
+        return (long long)cnt;
+    }
     if (f->type == R3_FD_RAMFS) {
         int fi = f->ref_idx;
         if (fsn[fi].dir) return -LX_EISDIR;
@@ -1345,6 +1496,7 @@ static long long r3_fd_write(struct r3_proc *pr, int fd, u64 ubuf, u64 cnt, int 
     if (cnt == 0) return 0;
     if (!r3_va_ok(ubuf, cnt)) return -LX_EFAULT;
     struct r3_fd *f = &pr->fds[fd];
+    if (f->type == R3_FD_DEVNULL || f->type == R3_FD_DEVURAND) return (long long)cnt;
     if (f->type == R3_FD_TTY) {
         u8 tmp[256];
         u64 done = 0;
@@ -1519,7 +1671,8 @@ static void r3_dispatch_frame(struct r3_proc *pr, struct r3_trap_frame *f) {
             if (fd < 0 || fd >= R3_MAX_FDS || pr->fds[fd].type == R3_FD_NONE) { ret = -LX_EBADF; break; }
             struct r3_fd *fobj = &pr->fds[fd];
             u8 st[144];
-            if (fobj->type == R3_FD_TTY) r3_fill_stat(st, (u64)(fd + 1), 0020000u | 0666u, 0);
+            if (fobj->type == R3_FD_TTY || fobj->type == R3_FD_DEVNULL || fobj->type == R3_FD_DEVURAND)
+                r3_fill_stat(st, (u64)(fd + 1), 0020000u | 0666u, 0);
             else if (fobj->type == R3_FD_RAMFS)
                 r3_fill_stat(st, (u64)(fobj->ref_idx + 1), fsn[fobj->ref_idx].dir ? (0040000u | 0755u) : (0100000u | 0644u), fsn[fobj->ref_idx].size);
             else if (fobj->type == R3_FD_ISO)
@@ -1659,6 +1812,7 @@ static void r3_dispatch_frame(struct r3_proc *pr, struct r3_trap_frame *f) {
             } else if (cmd == 1 || cmd == 2) ret = 0; /* F_GETFD / F_SETFD */
             else if (cmd == 3) ret = (pr->fds[fd].flags & 1u) ? 0x800 : 0; /* F_GETFL */
             else if (cmd == 4) { if (a3 & 0x800) pr->fds[fd].flags |= 1u; else pr->fds[fd].flags &= ~1u; ret = 0; }
+            else if (cmd == 5 && a3) { u16 unlck = 2; r3_copy_to_user(pr, a3, &unlck, 2); ret = 0; } /* F_GETLK -> F_UNLCK */
             else ret = 0;
             break;
         }
@@ -1916,8 +2070,109 @@ static void r3_dispatch_frame(struct r3_proc *pr, struct r3_trap_frame *f) {
         case LX_SYS_setsockopt:
         case LX_SYS_getsockopt:
         case LX_SYS_shutdown:
+        case LX_SYS_listen:
+        case LX_SYS_flock:
+        case LX_SYS_fsync:
+        case LX_SYS_fdatasync:
+        case LX_SYS_chmod:
+        case LX_SYS_fchmod:
+        case LX_SYS_chown:
+        case LX_SYS_fchown:
+        case LX_SYS_lchown:
+        case LX_SYS_prctl:
+        case LX_SYS_utimensat:
+        case LX_SYS_fallocate:
+        case LX_SYS_fadvise64:
+        case LX_SYS_setpgid:
+        case LX_SYS_setsid:
             ret = 0;
             break;
+        case LX_SYS_ftruncate: {
+            int fd = (int)a1;
+            if (fd < 0 || fd >= R3_MAX_FDS || pr->fds[fd].type == R3_FD_NONE) { ret = -LX_EBADF; break; }
+            if (pr->fds[fd].type == R3_FD_RAMFS) {
+                int fi = pr->fds[fd].ref_idx;
+                u32 nsz = (u32)a2;
+                if (!fsn[fi].dir) {
+                    if (nsz == 0) fs_write(fi, "", 0, 0);
+                    else if (nsz < fsn[fi].size) fsn[fi].size = nsz;
+                    else if (nsz > fsn[fi].size) {
+                        u8 *nb = (u8 *)kcalloc(1, nsz);
+                        if (!nb) { ret = -LX_ENOMEM; break; }
+                        for (u32 i = 0; i < fsn[fi].size; i++) nb[i] = fsdata[fi] ? fsdata[fi][i] : 0;
+                        fs_write(fi, (const char *)nb, (int)nsz, 0);
+                        kfree(nb);
+                    }
+                }
+            }
+            ret = 0;
+            break;
+        }
+        case LX_SYS_accept:
+        case LX_SYS_accept4:
+            ret = -LX_EAGAIN;
+            break;
+        case LX_SYS_socketpair: {
+            /* Реализуем socketpair(AF_UNIX, ...) через пару pipe для wake-up / self-pipe паттернов */
+            int pi = -1;
+            for (int i = 0; i < R3_MAX_PIPES; i++) if (!pr->pipes[i].used) { pi = i; break; }
+            if (pi < 0) { ret = -LX_EMFILE; break; }
+            int rfd = r3_alloc_fd(pr, 3);
+            if (rfd < 0) { ret = -LX_EMFILE; break; }
+            pr->fds[rfd].type = R3_FD_PIPE; pr->fds[rfd].ref_idx = (u16)pi; pr->fds[rfd].flags = (a2 & 0x800) ? 1u : 0u;
+            int wfd = r3_alloc_fd(pr, rfd + 1);
+            if (wfd < 0) { pr->fds[rfd].type = R3_FD_NONE; ret = -LX_EMFILE; break; }
+            pr->fds[wfd].type = R3_FD_PIPE; pr->fds[wfd].ref_idx = (u16)pi; pr->fds[wfd].flags = (u8)(4u | (pr->fds[rfd].flags & 1u));
+            pr->pipes[pi].used = 1; pr->pipes[pi].r_refs = 1; pr->pipes[pi].w_refs = 1;
+            pr->pipes[pi].head = pr->pipes[pi].tail = pr->pipes[pi].count = 0;
+            int pair[2] = { rfd, wfd };
+            if (r3_copy_to_user(pr, a4, pair, 8) < 0) { r3_close_fd_slot(pr, rfd); r3_close_fd_slot(pr, wfd); ret = -LX_EFAULT; break; }
+            ret = 0;
+            break;
+        }
+        case LX_SYS_sendmsg:
+        case LX_SYS_recvmsg: {
+            int fd = (int)a1;
+            if (fd < 0 || fd >= R3_MAX_FDS || pr->fds[fd].type != R3_FD_SOCK) { ret = -LX_ENOTSOCK; break; }
+            /* Linux x86_64 struct msghdr: msg_name(0), msg_namelen(8), pad(12), msg_iov(16), msg_iovlen(24), msg_control(32), msg_controllen(40), msg_flags(48) */
+            u64 mh[7];
+            if (r3_copy_from_user(pr, mh, a2, 56) < 0) { ret = -LX_EFAULT; break; }
+            u64 iov[2] = { 0, 0 };
+            if (mh[3] > 0 && mh[2]) {
+                if (r3_copy_from_user(pr, iov, mh[2], 16) < 0) { ret = -LX_EFAULT; break; }
+            }
+            struct r3_trap_frame sub = *f;
+            if (num == LX_SYS_sendmsg) {
+                sub.rax = LX_SYS_sendto; sub.rdi = a1; sub.rsi = iov[0]; sub.rdx = iov[1];
+                sub.r10 = a3; sub.r8 = mh[0]; sub.r9 = (u32)mh[1];
+                r3_dispatch_frame(pr, &sub);
+                ret = (long long)sub.rax;
+            } else {
+                u32 nl = (u32)mh[1];
+                u64 nl_va = mh[0] ? (a2 + 8ULL) : 0ULL;
+                (void)nl;
+                sub.rax = LX_SYS_recvfrom; sub.rdi = a1; sub.rsi = iov[0]; sub.rdx = iov[1];
+                sub.r10 = a3 | 0x40ULL; /* MSG_DONTWAIT чтобы не зацикливать sub-frame */
+                sub.r8 = mh[0]; sub.r9 = nl_va;
+                r3_dispatch_frame(pr, &sub);
+                if (mh[5]) { u64 z = 0; r3_copy_to_user(pr, a2 + 40ULL, &z, 8); } /* msg_controllen=0 */
+                ret = (long long)sub.rax;
+            }
+            break;
+        }
+        case LX_SYS_kill:
+        case LX_SYS_tkill:
+        case LX_SYS_tgkill: {
+            int sig = (num == LX_SYS_tgkill) ? (int)a3 : (int)a2;
+            if (sig == 6 || sig == 9 || sig == 15) { /* SIGABRT/SIGKILL/SIGTERM */
+                guard_is_exit = 1; guard_exit_code = 128 + sig; guard_active = 0;
+#ifndef RING3_NO_HW
+                guard_restore();
+#endif
+            }
+            ret = 0;
+            break;
+        }
         case LX_SYS_poll:
         case LX_SYS_ppoll: {
             u64 nfds = a2;
@@ -2053,6 +2308,9 @@ static void r3_dispatch_frame(struct r3_proc *pr, struct r3_trap_frame *f) {
                 ret = 0;
             } else if (a1 == 0x1003u) { /* ARCH_GET_FS */
                 ret = (r3_copy_to_user(pr, a2, &cur->fs_base, 8) < 0) ? -LX_EFAULT : 0;
+            } else if (a1 == 0x2001u) { /* CravgOS extension: query main PT_TLS {src_va, filesz, memsz, fs_base} */
+                u64 info[4] = { pr->tls_src_va, pr->tls_filesz, pr->tls_memsz, pr->tls_fs_base };
+                ret = (r3_copy_to_user(pr, a2, info, 32) < 0) ? -LX_EFAULT : 0;
             } else ret = -LX_EINVAL;
             break;
         }
@@ -2231,6 +2489,41 @@ static u64 r3_syscall_core(struct r3_proc *pr, struct syscall_frame *sf) {
     return tf.rax;
 }
 
+/* Инициализация Variant II x86_64 TLS + glibc TCB (%fs:0 self-ptr, %fs:0x28 stack canary) для главного потока */
+static u64 r3_setup_main_tls(struct r3_proc *pr, const u8 *tls_img, u64 tls_vaddr, u64 tls_filesz, u64 tls_memsz, u64 load_bias) {
+    u64 tls_sz = (tls_memsz + 15ULL) & ~15ULL;
+    if (tls_sz < 64ULL) tls_sz = 64ULL;
+    u64 pre_pages = (tls_sz + 4095ULL) & ~4095ULL;
+    u64 fs_base = R3_TLS_BASE + pre_pages;
+    /* Маппим страницы ниже fs_base (для TLS-переменных) + 2 страницы начиная с fs_base (TCB + DTV) */
+    for (u64 va = R3_TLS_BASE; va < fs_base + 8192ULL; va += 4096ULL) {
+        if (!r3_vmm_map_page(pr, va)) return 0;
+    }
+    if (tls_img && tls_filesz > 0 && tls_filesz <= tls_sz) {
+        if (r3_copy_to_user(pr, fs_base - tls_sz, tls_img, tls_filesz) < 0) return 0;
+    }
+    /* Заполняем glibc TCB по адресу fs_base */
+    u64 dtv_va = fs_base + 0x100ULL;
+    u64 tcb[8];
+    for (int i = 0; i < 8; i++) tcb[i] = 0;
+    tcb[0] = fs_base;                         /* %fs:0x00 = self pointer */
+    tcb[1] = dtv_va;                          /* %fs:0x08 = dtv */
+    tcb[2] = fs_base;                         /* %fs:0x10 = self */
+    tcb[3] = 1ULL;                            /* %fs:0x18 = multiple_threads */
+    tcb[5] = 0x5A17C0DE1234AB00ULL;           /* %fs:0x28 = __stack_chk_guard (low byte 0) */
+    tcb[6] = 0xC0FFEE1928374655ULL;           /* %fs:0x30 = pointer_guard */
+    r3_copy_to_user(pr, fs_base, tcb, sizeof tcb);
+    /* Минимальный DTV: [0]=gen=1, [1]=module1_tls_start, [2]=0 */
+    u64 dtv[4] = { 1ULL, fs_base - tls_sz, 0ULL, 0ULL };
+    r3_copy_to_user(pr, dtv_va, dtv, sizeof dtv);
+    pr->tls_src_va  = tls_vaddr ? (load_bias + tls_vaddr) : 0ULL;
+    pr->tls_filesz  = tls_filesz;
+    pr->tls_memsz   = tls_memsz;
+    pr->tls_fs_base = fs_base;
+    pr->threads[0].fs_base = fs_base;
+    return fs_base;
+}
+
 #ifndef RING3_NO_HW
 void r3_on_syscall(struct r3_trap_frame *f) __attribute__((used));
 void r3_on_syscall(struct r3_trap_frame *f) {
@@ -2245,9 +2538,14 @@ void r3_on_timer_irq(struct r3_trap_frame *f) {
     net_poll();
 #endif
     r3_wake_timers(&r3_cur, now);
-    if ((inb(0x64) & 1) && key_poll() == 3) { /* Ctrl+C */
-        guard_is_exit = 1; guard_exit_code = 130; guard_active = 0;
-        guard_restore();
+    if (!r3_cur.sdl || !r3_cur.sdl->inited) {
+        for (int k = 0; k < 8 && (inb(0x64) & 0x21) == 0x01; k++) {
+            int kp = key_poll();
+            if (kp == 3 || (ctrl_ && (kp == 'c' || kp == 'C' || kbase == 'c'))) { /* Ctrl+C */
+                guard_is_exit = 1; guard_exit_code = 130; guard_active = 0;
+                guard_restore();
+            }
+        }
     }
     r3_cur.irq_switches++;
     r3_switch_thread(&r3_cur, f, 1);
@@ -2275,9 +2573,11 @@ static int lx_exec_buf_argv(const u8 *data, u32 len, const char *path, int argc,
 
     u64 max_end = R3_BRK_BASE;
     u64 phdr_va = 0, dyn_va = 0, dyn_sz = 0;
+    u64 tls_off = 0, tls_va = 0, tls_fsz = 0, tls_msz = 0;
     for (u16 i = 0; i < eh->e_phnum; i++) {
         const struct elf64_phdr *ph = (const struct elf64_phdr *)(data + eh->e_phoff + (u64)i * eh->e_phentsize);
         if (ph->p_type == PT_DYNAMIC) { dyn_va = load_bias + ph->p_vaddr; dyn_sz = ph->p_memsz; continue; }
+        if (ph->p_type == LX_PT_TLS) { tls_off = ph->p_offset; tls_va = ph->p_vaddr; tls_fsz = ph->p_filesz; tls_msz = ph->p_memsz; continue; }
         if (ph->p_type != PT_LOAD || ph->p_memsz == 0) continue;
         u64 seg_va = load_bias + ph->p_vaddr;
         if (!r3_va_ok(seg_va, ph->p_memsz) || ph->p_filesz > ph->p_memsz || ph->p_offset + ph->p_filesz > (u64)len) {
@@ -2354,10 +2654,12 @@ static int lx_exec_buf_argv(const u8 *data, u32 len, const char *path, int argc,
     sp -= (u64)vn * 8ULL;
     r3_copy_to_user(&r3_cur, sp, vec, (u64)vn * 8ULL);
 
-    /* Начальное состояние FPU/SSE для главного потока */
+    /* Инициализируем Variant II TLS + glibc TCB (%fs:0, %fs:0x28 canary) и FPU/SSE главного потока */
+    const u8 *tls_img = (tls_fsz > 0 && tls_off + tls_fsz <= (u64)len) ? (data + tls_off) : 0;
+    u64 main_fs = r3_setup_main_tls(&r3_cur, tls_img, tls_va, tls_fsz, tls_msz, load_bias);
+    if (!main_fs) { r3_vmm_destroy(&r3_cur); elf_scpy(err, err_cap, "TLS OOM"); return -8; }
     r3_fxsave(r3_cur.threads[0].fxstate);
-    r3_cur.threads[0].fs_base = 0;
-    r3_wrmsr(0xC0000100u, 0ULL);
+    r3_enter_fs = main_fs;
 
 #ifdef NET_H
     void (*prev_udp_hook)(u32, u16, u16, const u8 *, int) = net_udp_rx_hook;
@@ -2380,6 +2682,11 @@ static int lx_exec_buf_argv(const u8 *data, u32 len, const char *path, int argc,
     int rc;
     if (guard_is_exit) rc = guard_exit_code;
     else {
+        u64 r0 = 0;
+        if (guard_rsp) r3_copy_from_user(&r3_cur, &r0, guard_rsp, 8);
+        guard_ret0 = r0;
+        guard_syscalls = r3_cur.syscalls_cnt;
+        guard_unres = r3_cur.unres_cnt;
         elf_scpy(err, err_cap, "Ring 3 fault caught & isolated");
         rc = -100 - (int)guard_vec;
     }

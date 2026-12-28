@@ -99,6 +99,23 @@ def build_elf_dyn(data: bytes, exports=None, needed=None, glob_imports=None) -> 
                     relas.append((rva, 8, cur - image_base))
         pos += bsz
 
+    # Classify section executability for STT_FUNC vs STT_OBJECT
+    def is_code_rva(rva):
+        for _, va, vsz, rsz, _, chars in all_secs:
+            if va <= rva < va + max(vsz, rsz):
+                return bool(chars & 0x20000020)  # IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE
+        return True
+
+    def elf_hash(name: str) -> int:
+        h = 0
+        for b in name.encode('ascii'):
+            h = ((h << 4) + b) & 0xFFFFFFFF
+            g = h & 0xF0000000
+            if g:
+                h ^= g >> 24
+            h &= ~g & 0xFFFFFFFF
+        return h
+
     # Build .dynstr and .dynsym (symbol 0 = STN_UNDEF)
     strtab = bytearray(b'\0')
     def add_str(s: str) -> int:
@@ -107,9 +124,13 @@ def build_elf_dyn(data: bytes, exports=None, needed=None, glob_imports=None) -> 
         return off
 
     syms = [struct.pack('<IBBHQQ', 0, 0, 0, 0, 0, 0)]  # index 0
+    exp_indices = []
     for nm, frva in exports:
-        # STB_GLOBAL (1<<4) | STT_FUNC (2) = 0x12, st_shndx = 1
-        syms.append(struct.pack('<IBBHQQ', add_str(nm), 0x12, 0, 1, frva, 0))
+        idx = len(syms)
+        st_info = 0x12 if is_code_rva(frva) else 0x11  # STB_GLOBAL | (STT_FUNC or STT_OBJECT)
+        st_size = 0 if is_code_rva(frva) else 8
+        syms.append(struct.pack('<IBBHQQ', add_str(nm), st_info, 0, 1, frva, st_size))
+        exp_indices.append((nm, idx))
     for nm, slot_rva in glob_imports:
         idx = len(syms)
         syms.append(struct.pack('<IBBHQQ', add_str(nm), 0x12, 0, 0, 0, 0))
@@ -121,9 +142,18 @@ def build_elf_dyn(data: bytes, exports=None, needed=None, glob_imports=None) -> 
     while len(strtab) & 7:
         strtab.append(0)
 
-    # Minimal SYSV DT_HASH: nbucket=1, nchain=len(syms), bucket[0]=0, chain...
+    # Real SysV DT_HASH table for O(1) symbol lookup in ring3.h
     nchain = len(syms)
-    hash_bytes = struct.pack('<II', 1, nchain) + struct.pack('<I', 0) + struct.pack(f'<{nchain}I', *([0] * nchain))
+    nbucket = 257 if len(exp_indices) > 32 else max(1, len(exp_indices) | 1)
+    buckets = [0] * nbucket
+    chains = [0] * nchain
+    for nm, idx in exp_indices:
+        b = elf_hash(nm) % nbucket
+        chains[idx] = buckets[b]
+        buckets[b] = idx
+    hash_bytes = (struct.pack('<II', nbucket, nchain)
+                  + struct.pack(f'<{nbucket}I', *buckets)
+                  + struct.pack(f'<{nchain}I', *chains))
     while len(hash_bytes) & 7:
         hash_bytes += b'\0'
 

@@ -1,0 +1,1 @@
+DDNet data directory marker

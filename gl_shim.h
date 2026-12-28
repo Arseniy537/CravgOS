@@ -1049,8 +1049,8 @@ static long long r3_gl_handle_shim(struct r3_proc *pr, u32 sid, u64 a1, u64 a2, 
             const char *s = "CravgOS SoftGL";
             u64 off = 0x000ULL;
             if ((u32)a1 == GL_VENDOR)        { s = "CravgOS Project"; off = 0x000ULL; }
-            else if ((u32)a1 == GL_RENDERER) { s = "CravgGL Software Rasterizer 0.19"; off = 0x040ULL; }
-            else if ((u32)a1 == GL_VERSION)  { s = "2.1 CravgOS-SoftGL 0.19.0"; off = 0x080ULL; }
+            else if ((u32)a1 == GL_RENDERER) { s = "CravgGL Software Rasterizer " CRAVGOS_VERSION; off = 0x040ULL; }
+            else if ((u32)a1 == GL_VERSION)  { s = "2.1 CravgOS-SoftGL " CRAVGOS_VERSION; off = 0x080ULL; }
             else if ((u32)a1 == GL_EXTENSIONS) { s = "GL_ARB_vertex_buffer_object GL_EXT_bgra"; off = 0x0C0ULL; }
             u64 va = R3_SHIM_STR_BASE + off;
             r3_vmm_copy_to_user(pr, va, (const u8 *)s, (u64)r3_slen(s) + 1ULL);

@@ -1,16 +1,25 @@
-# Cravgos (CravOS) v0.19.0 (x86_64)
+# Cravgos (CravOS) v0.20.0 (x86_64)
 
 **Cravgos** — учебная автономная 64-битная операционная система (**x86_64 / AMD64 Long Mode**), написанная на freestanding Си/C++ и ассемблере без использования стандартной библиотеки (`libc`).
 
-ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), занимает всего **~3.7 МиБ ОЗУ в фоне**, открывает **инсталлер на самом первом запуске** с выбором оконного менеджера (**`cravgwm`** или бесконечный холст **`cravgcanvas`** с зумом, мини-картой и мгновенным откликом мыши `200` Гц), поддерживает реальное железо (**Intel HDA/AC'97/SB16**, **e1000/e1000e/RTL8139/RTL8168-8169/VirtIO-Net**, **SATA AHCI**, **FAT32**, **ACPI `poweroff`/reboot**), **вытесняющую многопоточность Ring 3 (`PIT IRQ0`, `clone`/`futex`) + 4-уровневый VMM (`mmap`) + динамический загрузчик Linux `.so` (`DT_NEEDED`/`DT_GNU_HASH`, `dlopen`/`dlsym`) + `libSDL2` + программный OpenGL (`libGL.so.1`)**, защиту от падений (`CrashGuard`), запуск **Linux x86_64 ELF64 (`lxrun`)** и **Windows PE32+ `.exe` (`winrun`)**, единую систему приложений (`CravgStore`, **WebAssembly**, **CHIP-8**), игры **Kvak / Nightshift / Blockfire / SDL2 Breakout / DDNet OpenGL Demo**, локализацию **EN / RU** и браузер **`liteweb.elf`**.
+ОС поддерживает гибридную загрузку (BIOS El Torito, UEFI x86_64 GOP, GRUB Multiboot 1 & 2), занимает всего **~3.7 МиБ ОЗУ в фоне**, открывает **инсталлер на самом первом запуске** с выбором оконного менеджера (**`cravgwm`** или бесконечный холст **`cravgcanvas`** с зумом, мини-картой и мгновенным откликом мыши `200` Гц), поддерживает реальное железо (**Intel HDA/AC'97/SB16**, **e1000/e1000e/RTL8139/RTL8168-8169/VirtIO-Net**, **SATA AHCI**, **FAT32**, **ACPI `poweroff`/reboot**), **вытесняющую многопоточность Ring 3 (`PIT IRQ0`, `clone`/`futex`, `PT_TLS` TCB + canary) + 4-уровневый VMM (`mmap`) + динамический загрузчик Linux `.so` (`DT_NEEDED`/`DT_HASH` O(1)/`DT_GNU_HASH`/`R_X86_64_COPY`, `dlopen`/`dlsym`) + единый Ring 3 Linux-рантайм `/lib/libcravg_linux.so` (`libc`/`libm`/`libpthread`/`libcurl`) + `libSDL2` + программный OpenGL (`libGL.so.1`)**, защиту от падений (`CrashGuard`), запуск **настоящих немодифицированных Linux x86_64 ELF64 бинарников (`lxrun`, включая официальный `DDNet-Server` 20.3)** и **Windows PE32+ `.exe` (`winrun`)**, единую систему приложений (`CravgStore`, **WebAssembly**, **CHIP-8**), локализацию **EN / RU** и браузер **`liteweb.elf`**.
 
 > Документация проекта разделена по тематическим файлам:
-> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.19.0`)
+> - **История изменений**: [`CHANGELOG.md`](CHANGELOG.md) (от `0.7.0` до `0.20.0`)
 > - **Архитектура системы**: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 > - **SDK разработчика**: [`sdk/README.md`](sdk/README.md) (C/C++, Rust `no_std`, Zig, WebAssembly `.wasm`)
 > - **Версия системы**: единый источник истины в [`VERSION`](VERSION) и [`version.h`](version.h) (`CRAVGOS_VERSION` в Си и Lua)
 
 ---
+
+## Что нового в версии 0.20.0
+
+1. **Универсальный Ring 3 Linux x86_64 рантайм `/lib/libcravg_linux.so`** ([apps/libcravg_linux.c](apps/libcravg_linux.c)):
+   - 326 экспортируемых символов (`libc.so.6`, `libm.so.6`, `libpthread.so.0`, `libcurl.so.4`, `ld-linux-x86-64.so.2`) с реальной O(1) хеш-таблицей SysV `DT_HASH`, потокобезопасным `malloc`/`mmap`, полным `stdio`/`vsnprintf`/`sscanf`, реальным `pthread_create`/`mutex`/`cond`/`sem` поверх `clone`/`futex`, аппаратной SSE2/x87 математикой `libm`, BSD-сокетами/`getaddrinfo` и прослойкой `libcurl.so.4`.
+2. **Обновление загрузчика Linux ELF64 ([ring3.h](ring3.h), [ring3_asm.inc](ring3_asm.inc), [tools/mkso.py](tools/mkso.py)):**
+   - Поддержка `PT_TLS` Variant II (`%fs:0`, DTV, `%fs:0x28` stack canary), `R_X86_64_COPY`, стек 512 КиБ, `/dev/null` и `/dev/urandom`, `sendmsg`/`recvmsg`/`socketpair`/`ftruncate`/`fcntl(F_GETLK)` и ещё 15 POSIX-вызовов.
+3. **Запуск настоящего, немодифицированного `DDNet-Server` 20.3 (`5.25` МиБ):**
+   - Официальный Linux x86_64 бинарник `/opt/ddnet/ddnet_server` + карта `dm1.map` загружаются напрямую с ISO9660 (`lxrun /opt/ddnet/ddnet_server -f /opt/ddnet/cravg_demo.cfg` или через `CravgStore`): `0` неразрешённых символов, запуск C++/Rust движка, загрузка `dm1.map`, UDP-сервер `8303` и RCON.
 
 ## Что нового в версии 0.19.0
 

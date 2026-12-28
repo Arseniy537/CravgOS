@@ -70,7 +70,7 @@ static s64 call_sys(struct r3_proc *pr, u64 n, u64 a1, u64 a2, u64 a3, u64 a4, u
 }
 
 int main(void) {
-    CHECK(strcmp(CRAVGOS_VERSION, "0.19.0") == 0 || strcmp(CRAVGOS_VERSION, "0.18.0") == 0 || strcmp(CRAVGOS_VERSION, "0.17.0") == 0);
+    CHECK(strcmp(CRAVGOS_VERSION, "0.20.0") == 0 || strcmp(CRAVGOS_VERSION, "0.18.0") == 0 || strcmp(CRAVGOS_VERSION, "0.17.0") == 0);
     kheap_init(g_heap, sizeof g_heap);
     fs_set_alloc(kmalloc, krealloc, kfree);
     fs_init();
