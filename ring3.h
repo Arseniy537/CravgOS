@@ -1337,8 +1337,8 @@ static void r3_switch_thread(struct r3_proc *pr, struct r3_trap_frame *f, int sa
         if (!pr->sdl || !pr->sdl->inited) {
             for (int k = 0; k < 8 && (inb(0x64) & 0x21) == 0x01; k++) {
                 int kp = key_poll();
-                if (kp == 3 || (ctrl_ && (kp == 'c' || kp == 'C' || kbase == 'c'))) { /* Ctrl+C */
-                    guard_is_exit = 1; guard_exit_code = 130; guard_active = 0;
+                if (kp == 3 || kp == 27 || (ctrl_ && (kp == 'c' || kp == 'C' || kbase == 'c'))) { /* Ctrl+C / Esc */
+                    guard_is_exit = 1; guard_exit_code = (kp == 27) ? 0 : 130; guard_active = 0;
                     guard_restore();
                 }
             }
@@ -1491,6 +1491,93 @@ static long long r3_fd_read(struct r3_proc *pr, int fd, u64 ubuf, u64 cnt, int u
     return 0;
 }
 
+#if defined(GFX_H) && !defined(RING3_NO_HW)
+#define R3_TTY_ROWS 24
+#define R3_TTY_COLS 90
+static char r3_tty_lines[R3_TTY_ROWS][R3_TTY_COLS + 1] XBSS;
+static int  r3_tty_row XBSS, r3_tty_col XBSS, r3_tty_active XBSS;
+
+static void r3_gui_tty_reset(void) {
+    r3_tty_row = 0; r3_tty_col = 0; r3_tty_active = 0;
+    for (int r = 0; r < R3_TTY_ROWS; r++) r3_tty_lines[r][0] = 0;
+}
+
+static void r3_gui_tty_render(struct r3_proc *pr) {
+    if (!gx_ok || !gx_wm || !gx_s[0].used || !gx_s[0].px) return;
+    if (pr && pr->sdl && pr->sdl->inited) return;
+    int w = 740, h = 416;
+    if (w > gx_w - 16) w = gx_w - 16;
+    if (h > gx_h - 48) h = gx_h - 48;
+    int wx = (gx_w - w) / 2, wy = (gx_h - h) / 2;
+    if (wy < 28) wy = 28;
+    int prev_t = gx_tgt;
+    gx_target(0);
+    gx_clip(0, 0, gx_w, gx_h);
+    gx_fill(wx - 2, wy - 24, w + 4, h + 26, 0x2A5CAA, 255);
+    gx_fill(wx - 1, wy - 23, w + 2, 22, 0x1B3B70, 255);
+    char hdr[96];
+    const char *p1 = "Linux Console (Ring 3) - ";
+    const char *p2 = (pr && pr->exe_path[0]) ? pr->exe_path : "lxrun";
+    const char *p3 = "  [Esc / Ctrl+C to stop]";
+    int k = 0;
+    while (*p1 && k < 94) hdr[k++] = *p1++;
+    while (*p2 && k < 70) hdr[k++] = *p2++;
+    while (*p3 && k < 94) hdr[k++] = *p3++;
+    hdr[k] = 0;
+    gx_text(wx + 8, wy - 20, hdr, k, 0xFFFFFF, 1);
+    gx_fill(wx, wy, w, h, 0x0C111B, 255);
+    for (int r = 0; r < R3_TTY_ROWS; r++) {
+        const char *ln = r3_tty_lines[r];
+        int len = r3_slen(ln);
+        if (len <= 0) continue;
+        u32 col = 0xD8E8FF;
+        for (int i = 0; i + 2 < len; i++) {
+            if (ln[i] == ' ' && ln[i + 2] == ' ') {
+                if (ln[i + 1] == 'E') { col = 0xFF7B72; break; }
+                if (ln[i + 1] == 'W') { col = 0xF2CC60; break; }
+                if (ln[i + 1] == 'I') { col = 0x7EE787; break; }
+            }
+        }
+        gx_text(wx + 8, wy + 6 + r * 17, ln, len, col, 1);
+    }
+    gx_flip(wx - 2, wy - 24, wx + w + 2, wy + h + 2);
+    gx_target(prev_t);
+    r3_tty_active = 1;
+}
+
+static void r3_gui_tty_putc(struct r3_proc *pr, char c) {
+    if (!gx_ok || !gx_wm || (pr && pr->sdl && pr->sdl->inited)) return;
+    if (c == '\r') return;
+    if (c == '\n') {
+        r3_tty_lines[r3_tty_row][r3_tty_col] = 0;
+        r3_tty_col = 0;
+        if (r3_tty_row < R3_TTY_ROWS - 1) r3_tty_row++;
+        else {
+            for (int r = 0; r < R3_TTY_ROWS - 1; r++) {
+                for (int i = 0; i <= R3_TTY_COLS; i++) r3_tty_lines[r][i] = r3_tty_lines[r + 1][i];
+            }
+            r3_tty_lines[R3_TTY_ROWS - 1][0] = 0;
+        }
+        r3_gui_tty_render(pr);
+        return;
+    }
+    if ((u8)c < 32) return;
+    if (r3_tty_col >= R3_TTY_COLS) {
+        r3_tty_lines[r3_tty_row][R3_TTY_COLS] = 0;
+        r3_tty_col = 0;
+        if (r3_tty_row < R3_TTY_ROWS - 1) r3_tty_row++;
+        else {
+            for (int r = 0; r < R3_TTY_ROWS - 1; r++) {
+                for (int i = 0; i <= R3_TTY_COLS; i++) r3_tty_lines[r][i] = r3_tty_lines[r + 1][i];
+            }
+            r3_tty_lines[R3_TTY_ROWS - 1][0] = 0;
+        }
+    }
+    r3_tty_lines[r3_tty_row][r3_tty_col++] = c;
+    r3_tty_lines[r3_tty_row][r3_tty_col] = 0;
+}
+#endif
+
 static long long r3_fd_write(struct r3_proc *pr, int fd, u64 ubuf, u64 cnt, int use_off, u32 off_val) {
     if (fd < 0 || fd >= R3_MAX_FDS || pr->fds[fd].type == R3_FD_NONE) return -LX_EBADF;
     if (cnt == 0) return 0;
@@ -1503,7 +1590,12 @@ static long long r3_fd_write(struct r3_proc *pr, int fd, u64 ubuf, u64 cnt, int 
         while (done < cnt) {
             u64 chunk = cnt - done; if (chunk > sizeof tmp) chunk = sizeof tmp;
             if (r3_copy_from_user(pr, tmp, ubuf + done, chunk) < 0) return -LX_EFAULT;
-            for (u64 i = 0; i < chunk; i++) putc((char)tmp[i]);
+            for (u64 i = 0; i < chunk; i++) {
+                putc((char)tmp[i]);
+#if defined(GFX_H) && !defined(RING3_NO_HW)
+                r3_gui_tty_putc(pr, (char)tmp[i]);
+#endif
+            }
             done += chunk;
         }
         return (long long)done;
@@ -2541,8 +2633,8 @@ void r3_on_timer_irq(struct r3_trap_frame *f) {
     if (!r3_cur.sdl || !r3_cur.sdl->inited) {
         for (int k = 0; k < 8 && (inb(0x64) & 0x21) == 0x01; k++) {
             int kp = key_poll();
-            if (kp == 3 || (ctrl_ && (kp == 'c' || kp == 'C' || kbase == 'c'))) { /* Ctrl+C */
-                guard_is_exit = 1; guard_exit_code = 130; guard_active = 0;
+            if (kp == 3 || kp == 27 || (ctrl_ && (kp == 'c' || kp == 'C' || kbase == 'c'))) { /* Ctrl+C / Esc */
+                guard_is_exit = 1; guard_exit_code = (kp == 27) ? 0 : 130; guard_active = 0;
                 guard_restore();
             }
         }
@@ -2668,6 +2760,9 @@ static int lx_exec_buf_argv(const u8 *data, u32 len, const char *path, int argc,
     r3_enter_cr3 = (u64)(uintptr_t)r3_cur.pml4;
     r3_enter_rip = entry_va;
     r3_enter_rsp = sp;
+#if defined(GFX_H) && !defined(RING3_NO_HW)
+    r3_gui_tty_reset();
+#endif
     guard_is_exit = 0; guard_exit_code = -1; guard_vec = 0;
     guard_active = 1;
     r3_pic_start();

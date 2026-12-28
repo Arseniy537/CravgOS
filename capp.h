@@ -209,7 +209,7 @@ struct capp_manifest {
     char name_ru[48];
     char cat[16];
     char type[12];  /* native | lua | wasm */
-    char exec[64];
+    char exec[128];
     char ext[48];   /* расширения через запятую без точки: ch8,c8 */
     char desc[64];
     char desc_ru[96];

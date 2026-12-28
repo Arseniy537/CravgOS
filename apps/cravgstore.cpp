@@ -16,7 +16,7 @@ struct AppEntry {
     char cat[16];
     char type[12];
     int  installed;
-    char exec[64];
+    char exec[128];
     char ext[48];
     char desc[72];
     char desc_ru[104];
